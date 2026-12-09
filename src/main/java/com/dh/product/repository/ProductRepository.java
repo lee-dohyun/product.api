@@ -34,19 +34,7 @@ public interface ProductRepository extends JpaRepository<Product, Long>, JpaSpec
      */
     long countByCategoryId(Long categoryId);
 
-    /**
-     * 여러 카테고리에 걸친 상품을 한 번에 조회한다. 메인 페이지의 "카테고리별" 영역이
-     * 대분류 하나당 (자기 자신 + 하위 카테고리) 묶음으로 조회하기 위해 쓴다 - 대분류별로
-     * 따로 부르면 대분류 수만큼 쿼리가 나간다.
-     */
-    List<Product> findByCategoryIdIn(Collection<Long> categoryIds);
-
-    List<Product> findByNameContainingIgnoreCase(String name);
-
     List<Product> findByCategoryIdAndNameContainingIgnoreCase(Long categoryId, String name);
-
-    /** 카테고리 목록 + 검색어(product.api#102) — 카테고리는 (자기 + 하위) 묶음으로 넘긴다. */
-    List<Product> findByCategoryIdInAndNameContainingIgnoreCase(Collection<Long> categoryIds, String name);
 
     List<Product> findByOrderByCreatedAtDesc(Pageable pageable);
 

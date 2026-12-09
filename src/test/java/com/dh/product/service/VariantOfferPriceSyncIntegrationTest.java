@@ -65,7 +65,7 @@ class VariantOfferPriceSyncIntegrationTest {
         productService.updateVariant(product.id(), variant.id(),
                 new UpdateVariantRequest(variant.sku(), new BigDecimal("7000"), 5, true));
 
-        assertThat(productService.listProducts(CATEGORY_ID, "가격 동기화 테스트"))
+        assertThat(productService.listProductsPage(CATEGORY_ID, "가격 동기화 테스트", false, 0, 20).getContent())
                 .singleElement()
                 .satisfies(p -> assertThat(p.price()).isEqualByComparingTo("7000"));
     }

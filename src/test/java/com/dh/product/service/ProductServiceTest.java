@@ -1,6 +1,7 @@
 package com.dh.product.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.BDDMockito.given;
@@ -18,6 +19,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 
 import com.dh.product.domain.Category;
 import com.dh.product.domain.Inventory;
@@ -93,7 +97,8 @@ class ProductServiceTest {
     }
 
     @Test
-    void listProducts_ShouldCalculateLowestPriceFromActiveVariantsOnly() {
+    @SuppressWarnings("unchecked")
+    void listProductsPage_ShouldCalculateLowestPriceFromActiveVariantsOnly() {
         // given
         Category cat = new Category();
         org.springframework.test.util.ReflectionTestUtils.setField(cat, "id", 10L);
@@ -118,7 +123,8 @@ class ProductServiceTest {
         ProductVariant variant3 = new ProductVariant(product, "v3", BigDecimal.valueOf(300));
         org.springframework.test.util.ReflectionTestUtils.setField(variant3, "id", 103L);
 
-        given(productRepository.findAll()).willReturn(List.of(product));
+        given(productRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .willReturn(new PageImpl<>(List.of(product)));
         given(productVariantRepository.findByProductIdIn(List.of(1L)))
                 .willReturn(List.of(variant1, variant2, variant3));
 
@@ -127,7 +133,7 @@ class ProductServiceTest {
         given(inventoryRepository.findByVariantIdIn(anyList())).willReturn(List.of(inv1, inv3));
 
         // when
-        List<ProductSummaryResponse> result = productService.listProducts(null, null);
+        List<ProductSummaryResponse> result = productService.listProductsPage(null, null, false, 0, 20).getContent();
 
         // then
         assertThat(result).hasSize(1);
@@ -273,33 +279,6 @@ class ProductServiceTest {
         assertThat(defaultVariant.isActive()).isFalse();
     }
 
-    /**
-     * product.api#74 - 공개 목록은 LIVE 만. 파트너가 임시저장(DRAFT)하거나 검수 중인 상품이
-     * 쇼핑몰에 새어 나가면 안 된다. 관리자 화면은 includeHidden=true 로 전부 본다.
-     */
-    @Test
-    void listProducts_PublicCallExcludesNonLiveProducts() {
-        Product live = productWithStatus(1L, ProductStatus.LIVE);
-        Product draft = productWithStatus(2L, ProductStatus.DRAFT);
-        Product paused = productWithStatus(3L, ProductStatus.PAUSED);
-        given(productRepository.findAll()).willReturn(List.of(live, draft, paused));
-
-        List<ProductSummaryResponse> result = productService.listProducts(null, null);
-
-        assertThat(result).extracting(ProductSummaryResponse::id).containsExactly(1L);
-    }
-
-    @Test
-    void listProducts_IncludeHiddenReturnsEveryStatus() {
-        Product live = productWithStatus(1L, ProductStatus.LIVE);
-        Product draft = productWithStatus(2L, ProductStatus.DRAFT);
-        given(productRepository.findAll()).willReturn(List.of(live, draft));
-
-        List<ProductSummaryResponse> result = productService.listProducts(null, null, true);
-
-        assertThat(result).extracting(ProductSummaryResponse::id).containsExactly(1L, 2L);
-    }
-
     @Test
     void getSummariesByIds_ExcludesNonLiveProducts() {
         Product live = productWithStatus(1L, ProductStatus.LIVE);
@@ -332,7 +311,8 @@ class ProductServiceTest {
      * 실제로 129건 목록이 1.2~2.2초까지 늘어 게이트웨이 3초 타임리미터에 걸려 503 이 났다.
      */
     @Test
-    void listProducts_ShouldQueryOffersOnceForWholeList_NotPerProduct() {
+    @SuppressWarnings("unchecked")
+    void listProductsPage_ShouldQueryOffersOnceForWholeList_NotPerProduct() {
         Category cat = new Category();
         org.springframework.test.util.ReflectionTestUtils.setField(cat, "id", 10L);
 
@@ -357,12 +337,13 @@ class ProductServiceTest {
             offers.add(o);
         }
 
-        given(productRepository.findAll()).willReturn(products);
+        given(productRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .willReturn(new PageImpl<>(products));
         given(productVariantRepository.findByProductIdIn(List.of(1L, 2L, 3L))).willReturn(variants);
         given(inventoryRepository.findByVariantIdIn(anyList())).willReturn(List.of());
         given(offerRepository.findByVariantIdIn(anyCollection())).willReturn(offers);
 
-        List<ProductSummaryResponse> result = productService.listProducts(null, null);
+        List<ProductSummaryResponse> result = productService.listProductsPage(null, null, false, 0, 20).getContent();
 
         assertThat(result).extracting(ProductSummaryResponse::price)
                 .usingElementComparator(BigDecimal::compareTo)

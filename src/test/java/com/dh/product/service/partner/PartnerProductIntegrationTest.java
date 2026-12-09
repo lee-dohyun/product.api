@@ -138,7 +138,7 @@ class PartnerProductIntegrationTest {
         Long id = partnerProductService.create(partner.getId(), foodRequest("숨김 사과")).id();
 
         assertThat(partnerProductService.get(partner.getId(), id).status()).isEqualTo("DRAFT");
-        assertThat(productService.listProducts(FRESH_FOOD_CATEGORY_ID, null))
+        assertThat(productService.listProductsPage(FRESH_FOOD_CATEGORY_ID, null, false, 0, 20).getContent())
                 .noneMatch(p -> p.id().equals(id));
         assertThat(partnerProductService.list(partner.getId()))
                 .anyMatch(p -> p.id().equals(id) && p.status().equals("DRAFT") && p.submissionStatus() == null);
@@ -181,7 +181,8 @@ class PartnerProductIntegrationTest {
 
         submissionService.approve(latest.id(), "reviewer@posselect.com", null);
 
-        assertThat(productService.listProducts(FRESH_FOOD_CATEGORY_ID, null)).anyMatch(p -> p.id().equals(id));
+        assertThat(productService.listProductsPage(FRESH_FOOD_CATEGORY_ID, null, false, 0, 20).getContent())
+                .anyMatch(p -> p.id().equals(id));
         assertThatThrownBy(() -> partnerProductService.update(partner.getId(), id, foodRequest("판매 중 수정")))
                 .isInstanceOf(IllegalStateException.class);
     }

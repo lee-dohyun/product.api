@@ -56,9 +56,9 @@ public class ProductController {
      * 공개 목록은 LIVE 만 준다(product.api#74). 관리자 화면(admin.front)이 staff 토큰을 실어 부르면
      * 임시저장·검수 중·판매중지 상품까지 전부 준다.
      *
-     * <p>page·size 를 둘 다 안 주면 전부를 돌려준다(기존 소비자 호환). 하나라도 주면 그 쪽만 최신 등록 순으로
-     * 주고 조건에 맞는 전체 개수를 {@code X-Total-Count} 헤더에 싣는다(product.api#107). 응답 본문은
-     * 두 경우 모두 배열이다.
+     * <p>최신 등록 순으로 한 쪽만 돌려주고, 조건에 맞는 전체 개수를 {@code X-Total-Count} 헤더에
+     * 싣는다(product.api#107). {@code page}·{@code size} 를 생략하면 기본값({@code page=0, size=20})을
+     * 적용해 무파라미터 전량 덤프를 막는다(product.api#141). 응답 본문은 배열이다.
      */
     @GetMapping
     public ResponseEntity<List<ProductSummaryResponse>> list(
@@ -68,9 +68,6 @@ public class ProductController {
             @RequestParam(required = false) Integer size,
             HttpServletRequest request) {
         boolean includeHidden = hiddenProductAccess.canSeeHidden(request);
-        if (page == null && size == null) {
-            return ResponseEntity.ok(productService.listProducts(categoryId, q, includeHidden));
-        }
         int pageNumber = page != null ? page : 0;
         int pageSize = size != null ? size : DEFAULT_PAGE_SIZE;
         if (pageNumber < 0 || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
