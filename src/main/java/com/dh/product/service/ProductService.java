@@ -109,40 +109,13 @@ public class ProductService {
         this.purchaseRules = purchaseRules;
     }
 
-    /** 공개 목록 - LIVE 상품만. */
-    public List<ProductSummaryResponse> listProducts(Long categoryId, String q) {
-        return listProducts(categoryId, q, false);
-    }
-
     /**
+     * 공개 목록의 한 쪽(product.api#107, #141). 최신 등록 순이며, 카테고리는 자기 + 모든 하위 카테고리를
+     * 포함한다(product.api#102). 상태·카테고리·검색어를 전부 쿼리에 넣는다 - 조회 후 걸러내면 쪽이 덜 차고
+     * total 이 틀린다.
+     *
      * @param includeHidden true 면 LIVE 가 아닌 상품(DRAFT/PAUSED/ARCHIVED)도 포함한다.
      *                      관리자 화면 전용 - 호출부(ProductController)가 staff 역할을 확인한 뒤에만 true 를 준다.
-     */
-    public List<ProductSummaryResponse> listProducts(Long categoryId, String q, boolean includeHidden) {
-        List<Product> products;
-        boolean hasCategory = categoryId != null;
-        boolean hasQuery = q != null && !q.isBlank();
-
-        // 카테고리는 자기 + 모든 하위 카테고리다(product.api#102). 상품은 소분류에 달리는데 헤더 메뉴는
-        // 대분류도 ?category= 로 링크하므로, 정확히 그 카테고리만 보면 대분류 화면이 비고 승인된 상품이
-        // 카테고리 메뉴에서 보이지 않는다.
-        if (hasCategory && hasQuery) {
-            products = productRepository.findByCategoryIdInAndNameContainingIgnoreCase(selfAndDescendants(categoryId), q);
-        } else if (hasCategory) {
-            products = productRepository.findByCategoryIdIn(selfAndDescendants(categoryId));
-        } else if (hasQuery) {
-            products = productRepository.findByNameContainingIgnoreCase(q);
-        } else {
-            products = productRepository.findAll();
-        }
-
-        return toSummaries(includeHidden ? products : onlyLive(products));
-    }
-
-    /**
-     * 공개 목록의 한 쪽(product.api#107). 조건은 {@link #listProducts(Long, String, boolean)} 와 같고 최신 등록 순이다.
-     * 상태·카테고리·검색어를 전부 쿼리에 넣는다 - 조회 후 걸러내면 쪽이 덜 차고 total 이 틀린다.
-     *
      * @param page 0 부터. 범위 검사는 호출부(ProductController)가 한다.
      */
     public Page<ProductSummaryResponse> listProductsPage(Long categoryId, String q, boolean includeHidden,
@@ -248,10 +221,6 @@ public class ProductService {
     /** 판매자 한 곳의 상품 전부(숨김 포함). 파트너 포털 전용 - 호출부가 sellerId 를 토큰에서 얻었어야 한다. */
     public List<ProductSummaryResponse> listSellerProducts(Long sellerId) {
         return toSummaries(productRepository.findBySellerIdOrderByIdDesc(sellerId));
-    }
-
-    private static List<Product> onlyLive(List<Product> products) {
-        return products.stream().filter(Product::isPubliclyVisible).toList();
     }
 
     private List<ProductSummaryResponse> toSummaries(List<Product> products) {

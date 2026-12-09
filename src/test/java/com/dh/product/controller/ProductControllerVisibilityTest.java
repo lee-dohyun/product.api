@@ -90,22 +90,30 @@ class ProductControllerVisibilityTest {
     @Test
     void listForProductManagerIncludesHidden() {
         given(verifier.verify("token")).willReturn(new AdminPrincipal("pm@posselect.com", Set.of("PRODUCT_MANAGER")));
+        given(productService.listProductsPage(null, null, true, 0, ProductController.DEFAULT_PAGE_SIZE))
+                .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, ProductController.DEFAULT_PAGE_SIZE), 3));
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader("Authorization", "Bearer token");
 
-        controller.list(null, null, null, null, request);
+        var response = controller.list(null, null, null, null, request);
 
-        verify(productService).listProducts(null, null, true);
+        verify(productService).listProductsPage(null, null, true, 0, ProductController.DEFAULT_PAGE_SIZE);
+        assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("3");
     }
 
     @Test
     void anonymousListExcludesHidden() {
-        controller.list(null, null, null, null, new MockHttpServletRequest());
+        given(productService.listProductsPage(null, null, false, 0, ProductController.DEFAULT_PAGE_SIZE))
+                .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, ProductController.DEFAULT_PAGE_SIZE), 129));
 
-        verify(productService).listProducts(null, null, false);
+        var response = controller.list(null, null, null, null, new MockHttpServletRequest());
+
+        verify(productService).listProductsPage(null, null, false, 0, ProductController.DEFAULT_PAGE_SIZE);
+        assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("129");
+        assertThat(response.getBody()).isEmpty();
     }
 
-    /** product.api#107 - page/size 를 주면 그 쪽만, 전체 개수는 헤더로. 본문은 배열 그대로다. */
+    /** product.api#107, #141 - page/size 를 주면 그 쪽만, 생략하면 기본값(0, 20)으로 주고 전체 개수는 헤더로. */
     @Test
     void pagedListReturnsTotalCountHeader() {
         given(productService.listProductsPage(null, null, false, 1, 20))
@@ -118,8 +126,19 @@ class ProductControllerVisibilityTest {
     }
 
     @Test
+    void pagedListAcceptsExplicitPageAndMaxSize() {
+        given(productService.listProductsPage(null, null, false, 0, ProductController.MAX_PAGE_SIZE))
+                .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, ProductController.MAX_PAGE_SIZE), 129));
+
+        var response = controller.list(null, null, 0, ProductController.MAX_PAGE_SIZE, new MockHttpServletRequest());
+
+        verify(productService).listProductsPage(null, null, false, 0, ProductController.MAX_PAGE_SIZE);
+        assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("129");
+    }
+
+    @Test
     void pagedListRejectsOutOfRange() {
-        for (Integer[] bad : new Integer[][] { { -1, 20 }, { 0, 0 }, { 0, 101 } }) {
+        for (Integer[] bad : new Integer[][] { { -1, 20 }, { 0, 0 }, { 0, 101 }, { -1, null }, { null, 0 }, { null, 101 } }) {
             assertThatThrownBy(() -> controller.list(null, null, bad[0], bad[1], new MockHttpServletRequest()))
                     .isInstanceOfSatisfying(ResponseStatusException.class,
                             e -> assertThat(e.getStatusCode().value()).isEqualTo(400));

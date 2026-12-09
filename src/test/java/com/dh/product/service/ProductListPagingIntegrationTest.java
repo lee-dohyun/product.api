@@ -17,12 +17,14 @@ import org.springframework.cache.concurrent.ConcurrentMapCacheManager;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.data.domain.Page;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
 import com.dh.product.config.CacheNames;
+import com.dh.product.controller.ProductController;
 import com.dh.product.dto.ProductDtos.ProductCreateRequest;
 import com.dh.product.dto.ProductDtos.ProductSummaryResponse;
 
@@ -56,6 +58,9 @@ class ProductListPagingIntegrationTest {
 
     @Autowired
     private ProductService productService;
+
+    @Autowired
+    private ProductController productController;
 
     private Long create(String name, String status) {
         return productService.createProduct(new ProductCreateRequest(
@@ -104,5 +109,23 @@ class ProductListPagingIntegrationTest {
         assertThat(productService.listProductsPage(null, "쪽나눔C%상품", false, 0, 10).getTotalElements()).isZero();
         assertThat(productService.listProductsPage(null, "쪽나눔c 상품", false, 0, 10).getTotalElements())
                 .as("대소문자 무시는 기존 목록과 같다").isEqualTo(1);
+    }
+
+    /** product.api#141 - page/size 를 둘 다 안 줘도 기본 쪽(0, 20)과 X-Total-Count 를 돌려준다. */
+    @Test
+    void omittingPageAndSizeDefaultsToFirstPageOfTwentyWithTotalCountHeader() {
+        List<Long> live = new ArrayList<>();
+        for (int i = 0; i < 22; i++) {
+            live.add(create("기본쪽나눔 상품 " + i, "LIVE"));
+        }
+        create("기본쪽나눔 초안", "DRAFT");
+
+        var response = productController.list(null, "기본쪽나눔", null, null, new MockHttpServletRequest());
+
+        assertThat(response.getStatusCode().value()).isEqualTo(200);
+        assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("22");
+        assertThat(response.getBody()).hasSize(20);
+        assertThat(response.getBody().get(0).id()).isEqualTo(live.get(21));
+        assertThat(response.getBody().get(19).id()).isEqualTo(live.get(2));
     }
 }
