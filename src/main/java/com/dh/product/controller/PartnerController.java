@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.dh.product.audit.AdminAuditLogger;
 import com.dh.product.config.PartnerAuthInterceptor;
 import com.dh.product.config.PartnerPrincipal;
 import com.dh.product.dto.PartnerDtos.PartnerOptionsRequest;
@@ -48,16 +49,19 @@ public class PartnerController {
     private final ProductSubmissionService submissionService;
     private final SubmissionValidationPublisher validationPublisher;
     private final ProductAttributeService attributeService;
+    private final AdminAuditLogger adminAuditLogger;
 
     public PartnerController(
             PartnerProductService partnerProductService,
             ProductSubmissionService submissionService,
             SubmissionValidationPublisher validationPublisher,
-            ProductAttributeService attributeService) {
+            ProductAttributeService attributeService,
+            AdminAuditLogger adminAuditLogger) {
         this.partnerProductService = partnerProductService;
         this.submissionService = submissionService;
         this.validationPublisher = validationPublisher;
         this.attributeService = attributeService;
+        this.adminAuditLogger = adminAuditLogger;
     }
 
     @GetMapping("/products")
@@ -73,14 +77,21 @@ public class PartnerController {
     @PostMapping("/products")
     public ResponseEntity<ProductResponse> create(
             @Valid @RequestBody PartnerProductRequest body, HttpServletRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED)
-                .body(partnerProductService.create(partner(request).sellerId(), body));
+        PartnerPrincipal partner = partner(request);
+        ProductResponse created = partnerProductService.create(partner.sellerId(), body);
+        adminAuditLogger.recordPartner(partner, "PARTNER_PRODUCT_CREATE", "PRODUCT", String.valueOf(created.id()),
+                "sellerId=" + partner.sellerId() + ", status=" + created.status());
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     @PutMapping("/products/{id}")
     public ProductResponse update(
             @PathVariable Long id, @Valid @RequestBody PartnerProductRequest body, HttpServletRequest request) {
-        return partnerProductService.update(partner(request).sellerId(), id, body);
+        PartnerPrincipal partner = partner(request);
+        ProductResponse updated = partnerProductService.update(partner.sellerId(), id, body);
+        adminAuditLogger.recordPartner(partner, "PARTNER_PRODUCT_UPDATE", "PRODUCT", String.valueOf(id),
+                "sellerId=" + partner.sellerId() + ", status=" + updated.status());
+        return updated;
     }
 
     /** 판매 정책(과세·KC·배송/반품·판매기간·구매수량, product.api#79). 없으면 빈 값들. */
@@ -93,14 +104,22 @@ public class PartnerController {
     @PutMapping("/products/{id}/policy")
     public ProductPolicyResponse replacePolicy(
             @PathVariable Long id, @Valid @RequestBody ProductPolicyRequest body, HttpServletRequest request) {
-        return partnerProductService.replacePolicy(partner(request).sellerId(), id, body);
+        PartnerPrincipal partner = partner(request);
+        ProductPolicyResponse response = partnerProductService.replacePolicy(partner.sellerId(), id, body);
+        adminAuditLogger.recordPartner(partner, "PARTNER_PRODUCT_POLICY_UPDATE", "PRODUCT", String.valueOf(id),
+                "sellerId=" + partner.sellerId());
+        return response;
     }
 
     /** 옵션 구성 — 모든 조합의 SKU 자동 생성(product.api#80). 이미 옵션이 있으면 409. */
     @PutMapping("/products/{id}/options")
     public ProductResponse configureOptions(
             @PathVariable Long id, @Valid @RequestBody PartnerOptionsRequest body, HttpServletRequest request) {
-        return partnerProductService.configureOptions(partner(request).sellerId(), id, body);
+        PartnerPrincipal partner = partner(request);
+        ProductResponse response = partnerProductService.configureOptions(partner.sellerId(), id, body);
+        adminAuditLogger.recordPartner(partner, "PARTNER_PRODUCT_OPTIONS_CONFIGURE", "PRODUCT", String.valueOf(id),
+                "sellerId=" + partner.sellerId());
+        return response;
     }
 
     /** SKU 한 개의 가격·재고·판매 여부. */
@@ -108,7 +127,11 @@ public class PartnerController {
     public VariantResponse updateVariant(
             @PathVariable Long id, @PathVariable Long variantId, @Valid @RequestBody PartnerVariantRequest body,
             HttpServletRequest request) {
-        return partnerProductService.updateVariant(partner(request).sellerId(), id, variantId, body);
+        PartnerPrincipal partner = partner(request);
+        VariantResponse response = partnerProductService.updateVariant(partner.sellerId(), id, variantId, body);
+        adminAuditLogger.recordPartner(partner, "PARTNER_VARIANT_UPDATE", "VARIANT", String.valueOf(variantId),
+                "sellerId=" + partner.sellerId() + ", productId=" + id);
+        return response;
     }
 
     /** 카테고리가 요구하는 고시 항목. 공개 경로(/api/categories/{id}/requirement)와 같은 값 - 포털이 한 호스트로만 부르게. */
@@ -126,7 +149,12 @@ public class PartnerController {
     public List<ProductAttributeResponse> replaceAttributes(
             @PathVariable Long id, @Valid @RequestBody ProductAttributeUpsertRequest body,
             HttpServletRequest request) {
-        return partnerProductService.replaceAttributes(partner(request).sellerId(), id, body.attributes());
+        PartnerPrincipal partner = partner(request);
+        List<ProductAttributeResponse> response = partnerProductService.replaceAttributes(
+                partner.sellerId(), id, body.attributes());
+        adminAuditLogger.recordPartner(partner, "PARTNER_ATTRIBUTES_UPDATE", "PRODUCT", String.valueOf(id),
+                "sellerId=" + partner.sellerId() + ", count=" + response.size());
+        return response;
     }
 
     /** 검수 제출(처음이면 제출, 보완 요청 상태면 재제출). 202 + 제출 id - 결과는 GET 으로 조회한다. */
@@ -136,8 +164,10 @@ public class PartnerController {
         Long submissionId = partnerProductService.submit(partner.sellerId(), id, partner.actor());
         // 커밋 이후에 검증을 의뢰한다 - submit() 의 트랜잭션이 끝난 뒤다(ProductSubmissionService#submit 주석).
         validationPublisher.publish(submissionId);
-        return ResponseEntity.accepted()
-                .body(new SubmitAcceptedResponse(submissionId, submissionService.get(submissionId).getStatus().name()));
+        String status = submissionService.get(submissionId).getStatus().name();
+        adminAuditLogger.recordPartner(partner, "PARTNER_SUBMISSION_SUBMIT", "SUBMISSION", String.valueOf(submissionId),
+                "sellerId=" + partner.sellerId() + ", productId=" + id + ", status=" + status);
+        return ResponseEntity.accepted().body(new SubmitAcceptedResponse(submissionId, status));
     }
 
     /** 가장 최근 검수 결과 + 입력칸별 이슈. 응답 조립 규칙은 PartnerProductService#latestSubmission. */

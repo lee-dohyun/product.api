@@ -17,6 +17,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.dh.product.audit.AdminAuditLogger;
+import com.dh.product.config.AdminAuthInterceptor;
+import com.dh.product.config.AdminPrincipal;
 import com.dh.product.config.HiddenProductAccess;
 import com.dh.product.domain.ProductStatus;
 import com.dh.product.dto.ProductDtos.ProductCreateRequest;
@@ -44,12 +47,14 @@ public class ProductController {
     private final ProductService productService;
     private final HiddenProductAccess hiddenProductAccess;
     private final ProductPolicyService productPolicyService;
+    private final AdminAuditLogger adminAuditLogger;
 
     public ProductController(ProductService productService, HiddenProductAccess hiddenProductAccess,
-            ProductPolicyService productPolicyService) {
+            ProductPolicyService productPolicyService, AdminAuditLogger adminAuditLogger) {
         this.productService = productService;
         this.hiddenProductAccess = hiddenProductAccess;
         this.productPolicyService = productPolicyService;
+        this.adminAuditLogger = adminAuditLogger;
     }
 
     /**
@@ -132,23 +137,39 @@ public class ProductController {
      * AdminAuthInterceptor 가 /api/products/** 의 non-GET 에 건다. 모순된 입력은 400(ProductPolicyService).
      */
     @PutMapping("/{id}/policy")
-    public ProductPolicyResponse replacePolicy(@PathVariable Long id, @Valid @RequestBody ProductPolicyRequest request) {
-        return productPolicyService.replace(id, request);
+    public ProductPolicyResponse replacePolicy(
+            @PathVariable Long id, @Valid @RequestBody ProductPolicyRequest request, HttpServletRequest httpRequest) {
+        ProductPolicyResponse response = productPolicyService.replace(id, request);
+        adminAuditLogger.record(admin(httpRequest), "PRODUCT_POLICY_UPDATE", "PRODUCT", String.valueOf(id), "updated");
+        return response;
     }
 
     @PostMapping
-    public ResponseEntity<ProductResponse> create(@Valid @RequestBody ProductCreateRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(productService.createProduct(request));
+    public ResponseEntity<ProductResponse> create(
+            @Valid @RequestBody ProductCreateRequest request, HttpServletRequest httpRequest) {
+        ProductResponse created = productService.createProduct(request);
+        adminAuditLogger.record(admin(httpRequest), "PRODUCT_CREATE", "PRODUCT", String.valueOf(created.id()),
+                "status=" + created.status() + ", categoryId=" + request.categoryId());
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     @PutMapping("/{id}")
-    public ProductResponse update(@PathVariable Long id, @Valid @RequestBody ProductUpdateRequest request) {
-        return productService.updateProduct(id, request);
+    public ProductResponse update(
+            @PathVariable Long id, @Valid @RequestBody ProductUpdateRequest request, HttpServletRequest httpRequest) {
+        ProductResponse updated = productService.updateProduct(id, request);
+        adminAuditLogger.record(admin(httpRequest), "PRODUCT_UPDATE", "PRODUCT", String.valueOf(id),
+                "status=" + updated.status() + ", categoryId=" + request.categoryId());
+        return updated;
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@PathVariable Long id) {
+    public ResponseEntity<Void> delete(@PathVariable Long id, HttpServletRequest httpRequest) {
         productService.deleteProduct(id);
+        adminAuditLogger.record(admin(httpRequest), "PRODUCT_DELETE", "PRODUCT", String.valueOf(id), "deleted");
         return ResponseEntity.noContent().build();
+    }
+
+    private static AdminPrincipal admin(HttpServletRequest request) {
+        return (AdminPrincipal) request.getAttribute(AdminAuthInterceptor.PRINCIPAL_ATTRIBUTE);
     }
 }
