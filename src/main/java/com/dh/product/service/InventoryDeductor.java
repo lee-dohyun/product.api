@@ -113,6 +113,10 @@ public class InventoryDeductor {
      * 수량을 뺀 만큼이다. order.api 는 주문 수량 그대로 보내므로 요청 수량을 믿으면, 일부 상품을 반품한 뒤
      * 전액 환불이 오는 순간 그 반품분이 한 번 더 더해진다. reversed 전환과 남은 수량 읽기를 UPDATE ... RETURNING
      * 한 문장으로 해서, 동시에 들어온 부분 복원과 엇갈려도 잠금이 풀린 뒤의 값을 본다.
+     *
+     * <p>재고 증가는 차감과 마찬가지로 엔티티를 수정하지 않고 조건 없는 원자적 UPDATE({@link InventoryRepository#addQuantity})
+     * 한 문장으로 처리한다(product.api#127). 같은 재고 행에 다수의 주문 복원·차감이 동시에 몰려도 낙관적 락
+     * 충돌(409) 없이 행 잠금 순서대로 즉시 수렴한다.
      */
     @Transactional
     public List<InventoryBalanceResponse> restoreOnce(Long orderId, List<com.dh.product.dto.InventoryDtos.RestoreItem> items) {
@@ -136,19 +140,27 @@ public class InventoryDeductor {
                                     .orElse(0)))
                     .toList();
         }
-        return items.stream()
-                .map(item -> {
+        // 차감·부분 복원과 같은 이유로 잠금 순서를 variantId 순으로 고정한다(교착 방지). 응답은 요청 순서.
+        InventoryBalanceResponse[] balances = new InventoryBalanceResponse[items.size()];
+        IntStream.range(0, items.size()).boxed()
+                .sorted(Comparator.comparing(i -> items.get(i).variantId()))
+                .forEach(i -> {
+                    var item = items.get(i);
                     Inventory inventory = getOrThrow(item.variantId());
-                    int amount = remainingByInventory.getOrDefault(inventory.getId(), 0);
-                    if (amount > 0) {
-                        inventory.restore(amount);
+                    Integer amount = remainingByInventory.remove(inventory.getId());
+                    int remaining;
+                    if (amount != null && amount > 0) {
+                        inventoryRepository.addQuantity(inventory.getId(), amount, LocalDateTime.now());
+                        remaining = inventoryRepository.findQuantityById(inventory.getId());
                         evictProductCache(inventory.getVariant().getProduct().getId());
                         inventoryTransactionRepository.save(new InventoryTransaction(
-                                inventory, InventoryTransactionType.ORDER_RESTORE, amount, orderId, null));
+                                inventory, InventoryTransactionType.ORDER_RESTORE, amount, remaining, orderId, null));
+                    } else {
+                        remaining = inventoryRepository.findQuantityById(inventory.getId());
                     }
-                    return new InventoryBalanceResponse(item.variantId(), inventory.getQuantity());
-                })
-                .toList();
+                    balances[i] = new InventoryBalanceResponse(item.variantId(), remaining);
+                });
+        return List.of(balances);
     }
 
     /**
