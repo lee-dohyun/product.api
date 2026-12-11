@@ -25,7 +25,6 @@ import org.springframework.cache.CacheManager;
 import org.springframework.cache.concurrent.ConcurrentMapCacheManager;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
-import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -250,10 +249,10 @@ class InventoryConcurrentDeductionIntegrationTest {
     }
 
     @Test
-    @DisplayName("복원과 다른 주문의 차감이 겹쳐도 어느 쪽 변경도 사라지지 않는다")
+    @DisplayName("복원과 다른 주문의 차감이 겹쳐도 낙관적 락 실패 없이 모두 성공한다")
     void 복원과_차감이_겹쳐도_갱신이_유실되지_않는다() throws Exception {
-        // 복원은 여전히 @Version 에 기댄 read-modify-write 다. 차감이 버전을 올리지 않으면 복원이
-        // "읽은 뒤 끼어든 차감"을 모르고 덮어써 재고가 실제보다 많아진다.
+        // product.api#127: 복원도 조건 없는 원자적 UPDATE(addQuantity)로 바꿔, 차감과 경합해도
+        // OptimisticLockingFailureException 없이 매 라운드 복원·차감이 전부 성공해야 한다.
         for (int round = 0; round < 10; round++) {
             Long variantId = variantWithStock("SKU-RESTORE-" + round, 50);
             long restoredOrder = 9300L + round * 100;
@@ -261,25 +260,80 @@ class InventoryConcurrentDeductionIntegrationTest {
 
             List<Callable<Outcome>> tasks = new ArrayList<>();
             tasks.add(() -> {
-                try {
-                    deductionService.restoreForOrder(restoredOrder, List.of(new RestoreItem(variantId, 5)));
-                    return Outcome.DEDUCTED; // 복원이 반영됨
-                } catch (OptimisticLockingFailureException e) {
-                    return Outcome.SOLD_OUT; // 복원이 경합에서 져 롤백됨 - 호출자가 다시 시도한다
-                }
+                deductionService.restoreForOrder(restoredOrder, List.of(new RestoreItem(variantId, 5)));
+                return Outcome.DEDUCTED;
             });
             for (int i = 1; i < CONCURRENT_ORDERS; i++) {
                 tasks.add(deduct(restoredOrder + i, List.of(new DeductItem(variantId, 1))));
             }
             List<Outcome> outcomes = runTogether(tasks);
 
-            int restored = outcomes.get(0) == Outcome.DEDUCTED ? 5 : 0;
-            int deducted = (int) outcomes.subList(1, outcomes.size()).stream()
-                    .filter(o -> o == Outcome.DEDUCTED).count();
-            assertThat(deducted).isEqualTo(CONCURRENT_ORDERS - 1);
+            assertThat(outcomes).containsOnly(Outcome.DEDUCTED);
             assertThat(committedQuantity(variantId))
-                    .as("round %d: 50 - 5 + 복원 %d - 차감 %d", round, restored, deducted)
-                    .isEqualTo(50 - 5 + restored - deducted);
+                    .as("round %d: 50 - 5 + 복원 5 - 차감 %d", round, CONCURRENT_ORDERS - 1)
+                    .isEqualTo(50 - (CONCURRENT_ORDERS - 1));
         }
+    }
+
+    @Test
+    @DisplayName("같은 재고 행에 다수의 주문 복원과 새 차감이 동시에 몰려도 409 없이 전부 성공하고 불변식이 유지된다")
+    void 같은_재고_행에_동시_복원이_몰려도_전부_성공하고_멱등성이_유지된다() throws Exception {
+        // product.api#127: 같은 재고 행에 차감된 여러 주문을 동시에 복원하면서 새 차감도 섞는다.
+        // 기존 read-modify-write(@Version)에서는 대부분 OptimisticLockingFailureException 으로 떨어졌다.
+        int initialStock = 100;
+        int restoreCount = 15;
+        int newDeductCount = 5;
+        Long variantId = variantWithStock("SKU-CONCURRENT-RESTORE", initialStock);
+
+        for (int i = 0; i < restoreCount; i++) {
+            deductionService.deductForOrder(9500L + i, List.of(new DeductItem(variantId, 2)));
+        }
+        assertThat(committedQuantity(variantId)).isEqualTo(initialStock - restoreCount * 2);
+
+        List<Callable<Outcome>> tasks = new ArrayList<>();
+        for (int i = 0; i < restoreCount; i++) {
+            long orderId = 9500L + i;
+            tasks.add(() -> {
+                deductionService.restoreForOrder(orderId, List.of(new RestoreItem(variantId, 2)));
+                return Outcome.DEDUCTED;
+            });
+        }
+        for (int i = 0; i < newDeductCount; i++) {
+            tasks.add(deduct(9600L + i, List.of(new DeductItem(variantId, 1))));
+        }
+        List<Outcome> outcomes = runTogether(tasks);
+
+        assertThat(outcomes).containsOnly(Outcome.DEDUCTED);
+
+        int expectedQty = initialStock - newDeductCount;
+        assertThat(committedQuantity(variantId)).isEqualTo(expectedQty);
+
+        // 불변식 검증: 현재 재고 + 미복원 차감 수량 합계 = 초기 재고
+        int activeDeductedUnits = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(SUM(-quantity_change - restored_quantity), 0) FROM inventory_transactions"
+                        + " WHERE type = 'ORDER_DEDUCT' AND reversed = false",
+                Integer.class);
+        assertThat(committedQuantity(variantId) + activeDeductedUnits).isEqualTo(initialStock);
+
+        int restoreRows = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM inventory_transactions WHERE type = 'ORDER_RESTORE'",
+                Integer.class);
+        assertThat(restoreRows).isEqualTo(restoreCount);
+
+        // 멱등성 재확인: 이미 복원된 주문들을 같은 키로 다시 동시에 복원해도 재고와 이력이 변하지 않는다
+        List<Callable<Outcome>> retryTasks = new ArrayList<>();
+        for (int i = 0; i < restoreCount; i++) {
+            long orderId = 9500L + i;
+            retryTasks.add(() -> {
+                deductionService.restoreForOrder(orderId, List.of(new RestoreItem(variantId, 2)));
+                return Outcome.DEDUCTED;
+            });
+        }
+        List<Outcome> retryOutcomes = runTogether(retryTasks);
+        assertThat(retryOutcomes).containsOnly(Outcome.DEDUCTED);
+        assertThat(committedQuantity(variantId)).isEqualTo(expectedQty);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM inventory_transactions WHERE type = 'ORDER_RESTORE'",
+                Integer.class)).isEqualTo(restoreCount);
     }
 }

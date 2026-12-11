@@ -25,7 +25,7 @@ public interface InventoryRepository extends JpaRepository<Inventory, Long> {
      * 커밋되고 나머지는 낙관적 락 실패로 떨어졌다 - 재고가 넉넉해도 그랬다. 확인과 차감을 한 문장으로
      * 묶으면 뒤에 온 주문은 행 잠금이 풀리길 기다렸다가 그 시점의 수량으로 다시 판정받는다.
      *
-     * <p>버전을 함께 올린다. 복원·관리자 조정은 여전히 {@code @Version} 에 기댄 읽고-고쳐-쓰기라,
+     * <p>버전을 함께 올린다. 관리자 조정은 여전히 {@code @Version} 에 기댄 읽고-고쳐-쓰기라,
      * 여기서 버전을 안 올리면 그쪽이 "읽은 뒤 끼어든 차감"을 모르고 덮어쓴다. HQL 의
      * {@code update versioned} 는 쓰지 말 것 - Hibernate 6.6 이 캐시된 쿼리 트리를 실행 때마다 고쳐서
      * 동시 호출에서 {@code ConcurrentModificationException} 이 난다(동시성 테스트로 확인).
@@ -36,7 +36,7 @@ public interface InventoryRepository extends JpaRepository<Inventory, Long> {
             + " i.updatedAt = :now where i.id = :id and i.quantity >= :amount")
     int deductIfEnough(@Param("id") Long id, @Param("amount") int amount, @Param("now") LocalDateTime now);
 
-    /** 재고를 조건 없이 원자적으로 더한다 - 부분 복원(gateway#320). 엔티티 갱신과 달리 같은 행에 몰려도 재시도가 없다. */
+    /** 재고를 조건 없이 원자적으로 더한다 - 전체 복원(product.api#127)·부분 복원(gateway#320). 엔티티 갱신과 달리 같은 행에 몰려도 낙관적 락 충돌이 없다. */
     @Modifying(flushAutomatically = true)
     @Query("update Inventory i set i.quantity = i.quantity + :amount, i.version = i.version + 1,"
             + " i.updatedAt = :now where i.id = :id")

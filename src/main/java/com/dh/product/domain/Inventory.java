@@ -37,8 +37,8 @@ public class Inventory {
     @Column(nullable = false)
     private Integer quantity;
 
-    // 복원·관리자 조정(읽고-고쳐-쓰기)을 보호하는 낙관적 락. 주문 차감은 이걸로 경합을 가리지 않고
-    // InventoryRepository#deductIfEnough 의 조건부 UPDATE 를 쓰되 버전은 함께 올린다(product.api#35).
+    // 관리자 조정(읽고-고쳐-쓰기)을 보호하는 낙관적 락. 주문 차감·복원은 이걸로 경합을 가리지 않고
+    // InventoryRepository#deductIfEnough / #addQuantity 의 원자적 UPDATE 를 쓰되 버전은 함께 올린다(product.api#35, #127).
     @Version
     private Long version;
 
