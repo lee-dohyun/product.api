@@ -39,12 +39,15 @@ class ProductControllerVisibilityTest {
     private AdminJwtVerifier verifier;
     @Mock
     private com.dh.product.service.ProductPolicyService productPolicyService;
+    @Mock
+    private com.dh.product.audit.AdminAuditLogger adminAuditLogger;
 
     private ProductController controller;
 
     @BeforeEach
     void setUp() {
-        controller = new ProductController(productService, new HiddenProductAccess(verifier, productService), productPolicyService);
+        controller = new ProductController(productService, new HiddenProductAccess(verifier, productService),
+                productPolicyService, adminAuditLogger);
     }
 
     private static ProductResponse response(String status) {

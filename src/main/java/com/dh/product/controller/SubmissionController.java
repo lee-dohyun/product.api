@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.dh.product.audit.AdminAuditLogger;
 import com.dh.product.config.AdminAuthInterceptor;
 import com.dh.product.config.AdminPrincipal;
 import com.dh.product.domain.ProductSubmission;
@@ -43,20 +44,27 @@ public class SubmissionController {
 
     private final ProductSubmissionService submissionService;
     private final SubmissionValidationPublisher validationPublisher;
+    private final AdminAuditLogger adminAuditLogger;
 
     public SubmissionController(
-            ProductSubmissionService submissionService, SubmissionValidationPublisher validationPublisher) {
+            ProductSubmissionService submissionService,
+            SubmissionValidationPublisher validationPublisher,
+            AdminAuditLogger adminAuditLogger) {
         this.submissionService = submissionService;
         this.validationPublisher = validationPublisher;
+        this.adminAuditLogger = adminAuditLogger;
     }
 
     @PostMapping
     public ResponseEntity<SubmitAcceptedResponse> submit(
             @Valid @RequestBody SubmitRequest request, HttpServletRequest httpRequest) {
-        Long submissionId = submissionService.submit(request.productId(), adminEmail(httpRequest));
+        AdminPrincipal admin = adminPrincipal(httpRequest);
+        Long submissionId = submissionService.submit(request.productId(), adminActor(admin));
         validationPublisher.publish(submissionId);
-        return ResponseEntity.accepted()
-                .body(new SubmitAcceptedResponse(submissionId, submissionService.get(submissionId).getStatus().name()));
+        String status = submissionService.get(submissionId).getStatus().name();
+        adminAuditLogger.record(admin, "SUBMISSION_SUBMIT", "SUBMISSION", String.valueOf(submissionId),
+                "productId=" + request.productId() + ", status=" + status);
+        return ResponseEntity.accepted().body(new SubmitAcceptedResponse(submissionId, status));
     }
 
     @GetMapping("/{id}")
@@ -74,30 +82,44 @@ public class SubmissionController {
     public SubmissionResponse approve(
             @PathVariable Long id, @RequestBody(required = false) ReviewRequest request,
             HttpServletRequest httpRequest) {
-        submissionService.approve(id, adminEmail(httpRequest), request != null ? request.reviewNote() : null);
+        AdminPrincipal admin = adminPrincipal(httpRequest);
+        submissionService.approve(id, adminActor(admin), request != null ? request.reviewNote() : null);
         // 쓰기 트랜잭션이 커밋된 뒤 별도 readOnly 트랜잭션으로 조회한다(#88).
-        return submissionService.getResponse(id);
+        SubmissionResponse response = submissionService.getResponse(id);
+        adminAuditLogger.record(admin, "SUBMISSION_APPROVE", "SUBMISSION", String.valueOf(id),
+                "productId=" + response.productId() + ", status=" + response.status());
+        return response;
     }
 
     @PostMapping("/{id}/request-fix")
     public SubmissionResponse requestFix(
             @PathVariable Long id, @RequestBody(required = false) ReviewRequest request,
             HttpServletRequest httpRequest) {
-        submissionService.requestFix(id, adminEmail(httpRequest), request != null ? request.reviewNote() : null);
-        return submissionService.getResponse(id);
+        AdminPrincipal admin = adminPrincipal(httpRequest);
+        submissionService.requestFix(id, adminActor(admin), request != null ? request.reviewNote() : null);
+        SubmissionResponse response = submissionService.getResponse(id);
+        adminAuditLogger.record(admin, "SUBMISSION_REQUEST_FIX", "SUBMISSION", String.valueOf(id),
+                "productId=" + response.productId() + ", status=" + response.status());
+        return response;
     }
 
     @PostMapping("/{id}/resubmit")
     public ResponseEntity<SubmitAcceptedResponse> resubmit(@PathVariable Long id, HttpServletRequest httpRequest) {
-        submissionService.resubmit(id, adminEmail(httpRequest));
+        AdminPrincipal admin = adminPrincipal(httpRequest);
+        submissionService.resubmit(id, adminActor(admin));
         validationPublisher.publish(id);
-        return ResponseEntity.accepted()
-                .body(new SubmitAcceptedResponse(id, submissionService.get(id).getStatus().name()));
+        String status = submissionService.get(id).getStatus().name();
+        adminAuditLogger.record(admin, "SUBMISSION_RESUBMIT", "SUBMISSION", String.valueOf(id),
+                "status=" + status);
+        return ResponseEntity.accepted().body(new SubmitAcceptedResponse(id, status));
     }
 
     /** 인터셉터가 검증해 넣어둔 신원. 요청 본문으로 받으면 다른 관리자 이름으로 기록을 남길 수 있다. */
-    private String adminEmail(HttpServletRequest request) {
-        AdminPrincipal admin = (AdminPrincipal) request.getAttribute(AdminAuthInterceptor.PRINCIPAL_ATTRIBUTE);
-        return admin.email();
+    private static AdminPrincipal adminPrincipal(HttpServletRequest request) {
+        return (AdminPrincipal) request.getAttribute(AdminAuthInterceptor.PRINCIPAL_ATTRIBUTE);
+    }
+
+    private static String adminActor(AdminPrincipal admin) {
+        return admin != null ? admin.actorId() : "unknown";
     }
 }
