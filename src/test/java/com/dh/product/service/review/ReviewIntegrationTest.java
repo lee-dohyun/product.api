@@ -1,0 +1,318 @@
+package com.dh.product.service.review;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.BDDMockito.given;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+import java.math.BigDecimal;
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Set;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.cache.CacheManager;
+import org.springframework.cache.concurrent.ConcurrentMapCacheManager;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+
+import com.dh.product.audit.AdminAuditLog;
+import com.dh.product.audit.AdminAuditLogRepository;
+import com.dh.product.config.AdminJwtVerifier;
+import com.dh.product.config.AdminPrincipal;
+import com.dh.product.config.CacheNames;
+import com.dh.product.domain.Product;
+import com.dh.product.repository.ProductRepository;
+import com.dh.product.service.review.OrderReviewClient.EligibilityCheck;
+import com.dh.product.service.review.OrderReviewClient.EligibleOrderItem;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+/**
+ * 상품 리뷰 E2E(DB + HTTP + 인터셉터) 통합 테스트 (gateway#333).
+ *
+ * <p>실제 PostgreSQL(V28 마이그레이션 적용)에서 주문 항목당 1건 중복 방지, 평점·리뷰 수 자동 집계,
+ * 타인 삭제 시 404, 멱등 신고, 관리자 숨김/복구 및 감사 로그 기록을 검증한다.
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@Testcontainers
+class ReviewIntegrationTest {
+
+    @Container
+    @ServiceConnection
+    static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(
+            DockerImageName.parse("pgvector/pgvector:pg16").asCompatibleSubstituteFor("postgres"))
+            .withStartupTimeout(Duration.ofMinutes(3));
+
+    @TestConfiguration
+    static class LocalCacheConfig {
+        @Bean
+        @Primary
+        CacheManager testCacheManager() {
+            return new ConcurrentMapCacheManager(
+                    CacheNames.PRODUCT,
+                    CacheNames.MAIN_BEST,
+                    CacheNames.MAIN_NEW,
+                    CacheNames.MAIN_BY_CATEGORY);
+        }
+    }
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private ProductRepository productRepository;
+
+    @Autowired
+    private AdminAuditLogRepository auditRepository;
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @MockitoBean
+    private OrderReviewClient orderReviewClient;
+
+    @MockitoBean
+    private AdminJwtVerifier adminJwtVerifier;
+
+    private Long productId;
+
+    @BeforeEach
+    void setUp() {
+        jdbc.update("DELETE FROM product_review_reports");
+        jdbc.update("DELETE FROM product_reviews");
+        jdbc.update("DELETE FROM admin_audit_logs");
+
+        productId = jdbc.queryForObject("SELECT id FROM products ORDER BY id ASC LIMIT 1", Long.class);
+        jdbc.update("UPDATE products SET rating_avg = NULL, review_count = 0 WHERE id = ?", productId);
+    }
+
+    @Test
+    @DisplayName("공개 리뷰 목록은 비로그인으로 조회 가능하고 작성·집계·중복차단·삭제가 평점에 반영된다")
+    void createListDuplicateAndDeleteUpdateProductRating() throws Exception {
+        // 초기 빈 목록 (비로그인 허용)
+        mockMvc.perform(get("/api/products/{id}/reviews", productId))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "0"))
+                .andExpect(jsonPath("$.reviewCount").value(0))
+                .andExpect(jsonPath("$.items.length()").value(0));
+
+        // 1번 리뷰(5점) 작성
+        given(orderReviewClient.checkEligibility(101L, "user-1", productId))
+                .willReturn(new EligibilityCheck(true, 1001L, 101L, productId, null));
+
+        String res1 = mockMvc.perform(post("/api/products/{id}/reviews", productId)
+                        .header("X-User-Id", "user-1")
+                        .header("X-User-Name", "홍길동")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"orderItemId": 101, "rating": 5, "content": "배송 빠르고 좋습니다."}
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.rating").value(5))
+                .andExpect(jsonPath("$.authorDisplayName").value("홍길동"))
+                .andReturn().getResponse().getContentAsString();
+        long review1Id = objectMapper.readTree(res1).get("id").asLong();
+
+        // 같은 orderItemId 중복 작성 -> 409 Conflict
+        mockMvc.perform(post("/api/products/{id}/reviews", productId)
+                        .header("X-User-Id", "user-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"orderItemId": 101, "rating": 4, "content": "중복 시도"}
+                                """))
+                .andExpect(status().isConflict());
+
+        // 2번 리뷰(4점) 작성 -> 평균 (5+4)/2 = 4.5, count = 2
+        given(orderReviewClient.checkEligibility(102L, "user-2", productId))
+                .willReturn(new EligibilityCheck(true, 1002L, 102L, productId, null));
+
+        mockMvc.perform(post("/api/products/{id}/reviews", productId)
+                        .header("X-User-Id", "user-2")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"orderItemId": 102, "rating": 4, "content": "만족합니다."}
+                                """))
+                .andExpect(status().isCreated());
+
+        Product afterTwo = productRepository.findById(productId).orElseThrow();
+        assertThat(afterTwo.getReviewCount()).isEqualTo(2);
+        assertThat(afterTwo.getRatingAvg()).isEqualByComparingTo(new BigDecimal("4.5"));
+
+        // 내 리뷰 목록
+        mockMvc.perform(get("/api/reviews/me").header("X-User-Id", "user-1"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "1"))
+                .andExpect(jsonPath("$[0].id").value(review1Id));
+
+        // 타인이 삭제 시도 -> 404 Not Found (403 금지)
+        mockMvc.perform(delete("/api/reviews/{id}", review1Id)
+                        .header("X-User-Id", "user-2"))
+                .andExpect(status().isNotFound());
+
+        // 본인이 삭제 -> 204, 평균 4.0 / count 1 로 재집계
+        mockMvc.perform(delete("/api/reviews/{id}", review1Id)
+                        .header("X-User-Id", "user-1"))
+                .andExpect(status().isNoContent());
+
+        Product afterDelete = productRepository.findById(productId).orElseThrow();
+        assertThat(afterDelete.getReviewCount()).isEqualTo(1);
+        assertThat(afterDelete.getRatingAvg()).isEqualByComparingTo(new BigDecimal("4.0"));
+    }
+
+    @Test
+    @DisplayName("작성 가능 목록에서 이미 작성한 orderItemId 는 제외되고 미구매 작성은 403 거부된다")
+    void eligibleListExcludesAlreadyReviewedAndIneligibleReturns403() throws Exception {
+        LocalDateTime now = LocalDateTime.now().withNano(0);
+        given(orderReviewClient.listEligibleItems("user-1", productId))
+                .willReturn(List.of(
+                        new EligibleOrderItem(2001L, 201L, productId, 1L, now, now.minusDays(1)),
+                        new EligibleOrderItem(2002L, 202L, productId, 1L, now, now.minusDays(2))));
+        given(orderReviewClient.checkEligibility(201L, "user-1", productId))
+                .willReturn(new EligibilityCheck(true, 2001L, 201L, productId, null));
+        given(orderReviewClient.checkEligibility(999L, "user-1", productId))
+                .willReturn(new EligibilityCheck(false, null, 999L, productId, "NOT_DELIVERED"));
+
+        // 201 작성
+        mockMvc.perform(post("/api/products/{id}/reviews", productId)
+                        .header("X-User-Id", "user-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"orderItemId": 201, "rating": 5, "content": "좋아요"}
+                                """))
+                .andExpect(status().isCreated());
+
+        // 작성 가능 목록에는 202 만 남아야 함
+        mockMvc.perform(get("/api/products/{id}/reviews/eligible", productId)
+                        .header("X-User-Id", "user-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].orderItemId").value(202));
+
+        // 배송 미완료 건 작성 시도 -> 403
+        mockMvc.perform(post("/api/products/{id}/reviews", productId)
+                        .header("X-User-Id", "user-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"orderItemId": 999, "rating": 5, "content": "미배송 작성"}
+                                """))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @DisplayName("동일 사용자 중복 신고는 멱등 처리되고 관리자 숨김/복구가 평점과 감사 로그에 반영된다")
+    void idempotentReportAndAdminVisibilityModerationWithAuditLog() throws Exception {
+        given(orderReviewClient.checkEligibility(anyLong(), anyString(), anyLong()))
+                .willReturn(new EligibilityCheck(true, 3001L, 301L, productId, null));
+
+        String res = mockMvc.perform(post("/api/products/{id}/reviews", productId)
+                        .header("X-User-Id", "user-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"orderItemId": 301, "rating": 2, "content": "별로입니다."}
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn().getResponse().getContentAsString();
+        JsonNode created = objectMapper.readTree(res);
+        long reviewId = created.get("id").asLong();
+
+        // 같은 사용자 2회 신고 -> count=1 유지, 두 번째는 alreadyReported=true
+        mockMvc.perform(post("/api/reviews/{id}/report", reviewId)
+                        .header("X-User-Id", "reporter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "광고성 게시물"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reportCount").value(1))
+                .andExpect(jsonPath("$.alreadyReported").value(false));
+
+        mockMvc.perform(post("/api/reviews/{id}/report", reviewId)
+                        .header("X-User-Id", "reporter-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"reason": "광고성 게시물"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.reportCount").value(1))
+                .andExpect(jsonPath("$.alreadyReported").value(true));
+
+        // 비인증 관리자 API 호출 -> 403
+        mockMvc.perform(get("/api/admin/reviews"))
+                .andExpect(status().isForbidden());
+
+        // PRODUCT_MANAGER 토큰으로 신고 리뷰 조회 및 숨김
+        given(adminJwtVerifier.verify("pm-token"))
+                .willReturn(new AdminPrincipal("staff-pm-1", "pm@posselect.com", Set.of("PRODUCT_MANAGER")));
+
+        mockMvc.perform(get("/api/admin/reviews")
+                        .param("reportedOnly", "true")
+                        .header("Authorization", "Bearer pm-token"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "1"))
+                .andExpect(jsonPath("$[0].id").value(reviewId))
+                .andExpect(jsonPath("$[0].reportCount").value(1));
+
+        // 숨김 처리 -> 상품 reviewCount=0, ratingAvg=null, 공개 목록에서 제외
+        mockMvc.perform(patch("/api/admin/reviews/{id}/visibility", reviewId)
+                        .header("Authorization", "Bearer pm-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"status": "HIDDEN", "reason": "스팸"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("HIDDEN"))
+                .andExpect(jsonPath("$.hiddenReason").value("스팸"));
+
+        Product hiddenProduct = productRepository.findById(productId).orElseThrow();
+        assertThat(hiddenProduct.getReviewCount()).isEqualTo(0);
+        assertThat(hiddenProduct.getRatingAvg()).isNull();
+
+        // 복구 처리 -> 상품 reviewCount=1, ratingAvg=2.0
+        mockMvc.perform(patch("/api/admin/reviews/{id}/visibility", reviewId)
+                        .header("Authorization", "Bearer pm-token")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"status": "VISIBLE", "reason": "오신고 확인"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("VISIBLE"));
+
+        Product restoredProduct = productRepository.findById(productId).orElseThrow();
+        assertThat(restoredProduct.getReviewCount()).isEqualTo(1);
+        assertThat(restoredProduct.getRatingAvg()).isEqualByComparingTo(new BigDecimal("2.0"));
+
+        // 감사 로그 확인
+        List<AdminAuditLog> audits = auditRepository.findByTargetTypeAndTargetIdOrderByCreatedAtDesc(
+                "REVIEW", String.valueOf(reviewId));
+        assertThat(audits).extracting(AdminAuditLog::getAction)
+                .containsExactlyInAnyOrder("REVIEW_HIDE", "REVIEW_UNHIDE");
+        assertThat(audits).allSatisfy(a -> assertThat(a.getActorSub()).isEqualTo("staff-pm-1"));
+    }
+}

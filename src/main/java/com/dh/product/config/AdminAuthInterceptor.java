@@ -35,12 +35,14 @@ public class AdminAuthInterceptor implements HandlerInterceptor {
             "/api/products", "PRODUCT_MANAGER",
             "/api/categories", "PRODUCT_MANAGER",
             "/api/sellers", "PARTNER",
-            "/api/submissions", "PRODUCT_MANAGER");
+            "/api/submissions", "PRODUCT_MANAGER",
+            "/api/admin/reviews", "PRODUCT_MANAGER");
 
     // GET 도 인증을 요구하는 경로(product.api#74). 나머지 GET 은 쇼핑몰이 쓰는 공개 조회라 통과시키지만,
     // 이 둘은 공개할 이유가 없는 내부 데이터다 - 검수 제출은 심사 메모·제출자 이메일을, 판매자는
     // 사업자 정보·정산 계좌를 담고 있다. 2026-09-28 확인 당시 둘 다 무인증 GET 으로 열려 있었다.
-    private static final Set<String> READ_PROTECTED_PREFIXES = Set.of("/api/submissions", "/api/sellers");
+    private static final Set<String> READ_PROTECTED_PREFIXES = Set.of(
+            "/api/submissions", "/api/sellers", "/api/admin/reviews");
 
     private final AdminJwtVerifier verifier;
 

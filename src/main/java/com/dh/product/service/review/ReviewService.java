@@ -1,0 +1,212 @@
+package com.dh.product.service.review;
+
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.Set;
+
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
+
+import com.dh.product.config.AdminPrincipal;
+import com.dh.product.domain.Product;
+import com.dh.product.domain.ProductReview;
+import com.dh.product.domain.ReviewStatus;
+import com.dh.product.dto.ReviewDtos.AdminReviewResponse;
+import com.dh.product.dto.ReviewDtos.CreateReviewRequest;
+import com.dh.product.dto.ReviewDtos.EligibleReviewItemResponse;
+import com.dh.product.dto.ReviewDtos.ProductReviewPageResponse;
+import com.dh.product.dto.ReviewDtos.ReportReviewResponse;
+import com.dh.product.dto.ReviewDtos.ReviewResponse;
+import com.dh.product.repository.ProductRepository;
+import com.dh.product.repository.ProductReviewRepository;
+import com.dh.product.service.review.OrderReviewClient.EligibilityCheck;
+import com.dh.product.service.review.OrderReviewClient.EligibleOrderItem;
+
+/**
+ * 상품 리뷰 비즈니스 로직 (gateway#333).
+ *
+ * <p><b>트랜잭션 경계 주의</b>: 이 클래스에는 클래스 레벨 {@code @Transactional} 을 두지 않는다.
+ * {@link OrderReviewClient} 원격 HTTP 호출을 먼저 마친 뒤, DB 쓰기와 평점 집계만
+ * {@link ReviewStore} 의 짧은 트랜잭션 안에서 실행한다.
+ */
+@Service
+public class ReviewService {
+
+    private static final int MAX_CONTENT_LENGTH = 2000;
+    private static final int MAX_REASON_LENGTH = 255;
+    private static final int MAX_AUTHOR_NAME_LENGTH = 64;
+
+    private final ProductRepository productRepository;
+    private final ProductReviewRepository reviewRepository;
+    private final OrderReviewClient orderReviewClient;
+    private final ReviewStore reviewStore;
+
+    public ReviewService(
+            ProductRepository productRepository,
+            ProductReviewRepository reviewRepository,
+            OrderReviewClient orderReviewClient,
+            ReviewStore reviewStore) {
+        this.productRepository = productRepository;
+        this.reviewRepository = reviewRepository;
+        this.orderReviewClient = orderReviewClient;
+        this.reviewStore = reviewStore;
+    }
+
+    public ProductReviewPageResponse getProductReviews(Long productId, Pageable pageable) {
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new NoSuchElementException("상품을 찾을 수 없습니다: " + productId));
+
+        Page<ProductReview> page = reviewRepository.findByProductIdAndStatusOrderByCreatedAtDesc(
+                productId, ReviewStatus.VISIBLE, pageable);
+        List<ReviewResponse> items = page.getContent().stream()
+                .map(ReviewResponse::from)
+                .toList();
+        return new ProductReviewPageResponse(
+                productId,
+                product.getRatingAvg(),
+                product.getReviewCount(),
+                page.getTotalElements(),
+                page.getNumber(),
+                page.getSize(),
+                items);
+    }
+
+    public List<EligibleReviewItemResponse> getEligibleOrderItems(String userId, Long productId) {
+        if (!productRepository.existsById(productId)) {
+            throw new NoSuchElementException("상품을 찾을 수 없습니다: " + productId);
+        }
+        // 트랜잭션 밖에서 order.api 호출
+        List<EligibleOrderItem> delivered = orderReviewClient.listEligibleItems(userId, productId);
+        if (delivered.isEmpty()) {
+            return List.of();
+        }
+        List<Long> orderItemIds = delivered.stream().map(EligibleOrderItem::orderItemId).toList();
+        Set<Long> alreadyReviewed = reviewRepository.findReviewedOrderItemIds(orderItemIds);
+
+        return delivered.stream()
+                .filter(item -> !alreadyReviewed.contains(item.orderItemId()))
+                .map(item -> new EligibleReviewItemResponse(
+                        item.orderId(),
+                        item.orderItemId(),
+                        item.productId(),
+                        item.variantId(),
+                        item.deliveredAt(),
+                        item.createdAt()))
+                .toList();
+    }
+
+    public ReviewResponse createReview(
+            Long productId,
+            String userId,
+            String headerDisplayName,
+            CreateReviewRequest req) {
+        if (req == null) {
+            throw new InvalidReviewRequestException("리뷰 요청 본문이 비어 있습니다.");
+        }
+        if (req.orderItemId() == null) {
+            throw new InvalidReviewRequestException("주문 항목(orderItemId)은 필수입니다.");
+        }
+        if (req.rating() == null || req.rating() < 1 || req.rating() > 5) {
+            throw new InvalidReviewRequestException("별점은 1에서 5 사이의 정수여야 합니다.");
+        }
+        String content = req.content() == null ? "" : req.content().trim();
+        if (content.isEmpty()) {
+            throw new InvalidReviewRequestException("리뷰 내용을 입력해 주세요.");
+        }
+        if (content.length() > MAX_CONTENT_LENGTH) {
+            throw new InvalidReviewRequestException("리뷰 내용은 " + MAX_CONTENT_LENGTH + "자를 초과할 수 없습니다.");
+        }
+
+        // 1단계: 트랜잭션 바깥에서 order.api 로 구매 확정 여부 검증
+        EligibilityCheck check = orderReviewClient.checkEligibility(req.orderItemId(), userId, productId);
+        if (check == null || !check.eligible()) {
+            String reason = check != null && check.reason() != null ? check.reason() : "INELIGIBLE";
+            throw new ReviewIneligibleException(reason, "배송 완료된 본인 구매 상품만 리뷰를 작성할 수 있습니다.");
+        }
+
+        String displayName = resolveDisplayName(req.authorDisplayName(), headerDisplayName);
+
+        // 2단계: 짧은 DB 트랜잭션 안에서 저장 + 상품 평점 집계 + 캐시 무효화
+        ProductReview saved = reviewStore.createAndRecalculate(
+                productId,
+                check.orderId(),
+                check.orderItemId(),
+                userId,
+                displayName,
+                req.rating().shortValue(),
+                content);
+        return ReviewResponse.from(saved);
+    }
+
+    public Page<ReviewResponse> getMyReviews(String userId, Pageable pageable) {
+        return reviewRepository.findByUserIdOrderByCreatedAtDesc(userId, pageable)
+                .map(ReviewResponse::from);
+    }
+
+    public void deleteMyReview(Long reviewId, String userId) {
+        reviewStore.deleteByOwnerAndRecalculate(reviewId, userId);
+    }
+
+    public ReportReviewResponse reportReview(Long reviewId, String reporterSub, String rawReason) {
+        String reason = rawReason == null ? "" : rawReason.trim();
+        if (reason.isEmpty()) {
+            throw new InvalidReviewRequestException("신고 사유를 입력해 주세요.");
+        }
+        if (reason.length() > MAX_REASON_LENGTH) {
+            reason = reason.substring(0, MAX_REASON_LENGTH);
+        }
+        return reviewStore.reportIdempotently(reviewId, reporterSub, reason);
+    }
+
+    public Page<AdminReviewResponse> listAdminReviews(
+            String rawStatus,
+            boolean reportedOnly,
+            Pageable pageable) {
+        ReviewStatus status = null;
+        if (rawStatus != null && !rawStatus.isBlank()) {
+            try {
+                status = ReviewStatus.valueOf(rawStatus.trim().toUpperCase());
+            } catch (IllegalArgumentException e) {
+                throw new InvalidReviewRequestException("유효하지 않은 리뷰 상태입니다: " + rawStatus);
+            }
+        }
+        return reviewRepository.findForAdminModeration(status, reportedOnly, pageable)
+                .map(AdminReviewResponse::from);
+    }
+
+    public AdminReviewResponse updateVisibility(
+            Long reviewId,
+            String rawStatus,
+            String rawReason,
+            AdminPrincipal admin) {
+        if (rawStatus == null || rawStatus.isBlank()) {
+            throw new InvalidReviewRequestException("변경할 상태(VISIBLE 또는 HIDDEN)는 필수입니다.");
+        }
+        ReviewStatus targetStatus;
+        try {
+            targetStatus = ReviewStatus.valueOf(rawStatus.trim().toUpperCase());
+        } catch (IllegalArgumentException e) {
+            throw new InvalidReviewRequestException("유효하지 않은 리뷰 상태입니다: " + rawStatus);
+        }
+        String reason = rawReason == null ? null : rawReason.trim();
+        if (reason != null && reason.length() > MAX_REASON_LENGTH) {
+            reason = reason.substring(0, MAX_REASON_LENGTH);
+        }
+        ProductReview updated = reviewStore.updateVisibilityAndRecalculate(reviewId, targetStatus, reason, admin);
+        return AdminReviewResponse.from(updated);
+    }
+
+    private static String resolveDisplayName(String bodyName, String headerName) {
+        String candidate = bodyName != null && !bodyName.isBlank() ? bodyName.trim() : null;
+        if (candidate == null && headerName != null && !headerName.isBlank()) {
+            candidate = headerName.trim();
+        }
+        if (candidate == null) {
+            return "구매고객";
+        }
+        return candidate.length() <= MAX_AUTHOR_NAME_LENGTH
+                ? candidate
+                : candidate.substring(0, MAX_AUTHOR_NAME_LENGTH);
+    }
+}
