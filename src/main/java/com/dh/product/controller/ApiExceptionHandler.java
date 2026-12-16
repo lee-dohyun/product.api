@@ -20,6 +20,9 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import com.dh.product.service.CategoryHierarchyException;
 import com.dh.product.service.offer.InvalidOfferResolveRequestException;
 import com.dh.product.service.rag.RagUnavailableException;
+import com.dh.product.service.review.InvalidReviewRequestException;
+import com.dh.product.service.review.ReviewIneligibleException;
+import com.dh.product.service.review.ReviewOrderApiUnavailableException;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
@@ -58,6 +61,9 @@ public class ApiExceptionHandler {
         String message = String.valueOf(e.getMostSpecificCause().getMessage());
         if (message.contains("uq_product_submissions_open_per_product")) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body("이미 검수가 진행 중인 상품입니다.");
+        }
+        if (message.contains("uq_product_reviews_order_item")) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body("이미 리뷰를 작성한 주문 항목입니다.");
         }
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body("internal error");
     }
@@ -111,5 +117,21 @@ public class ApiExceptionHandler {
         log.warn("상품 Q&A 사용 불가: {}", e.getMessage());
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .body(messageSource.getMessage("qa.unavailable", null, LocaleContextHolder.getLocale()));
+    }
+
+    @ExceptionHandler(InvalidReviewRequestException.class)
+    public ResponseEntity<String> handleInvalidReviewRequest(InvalidReviewRequestException e) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(e.getMessage());
+    }
+
+    @ExceptionHandler(ReviewIneligibleException.class)
+    public ResponseEntity<String> handleReviewIneligible(ReviewIneligibleException e) {
+        return ResponseEntity.status(HttpStatus.FORBIDDEN).body(e.getMessage());
+    }
+
+    @ExceptionHandler(ReviewOrderApiUnavailableException.class)
+    public ResponseEntity<String> handleReviewOrderApiUnavailable(ReviewOrderApiUnavailableException e) {
+        log.warn("리뷰 자격 확인용 주문 서비스 호출 불가: {}", e.getMessage());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body("주문 정보를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.");
     }
 }

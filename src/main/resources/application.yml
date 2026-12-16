@@ -56,3 +56,6 @@ openai:
   api-key: ${OPENAI_API_KEY:}
   embedding-model: ${OPENAI_EMBEDDING_MODEL:text-embedding-3-small}
   chat-model: ${OPENAI_CHAT_MODEL:gpt-4o-mini}
+
+order-api:
+  base-url: ${ORDER_API_BASE_URL:http://order-api.customer.svc.cluster.local:8080}
