@@ -1,8 +1,7 @@
 package com.dh.product.service;
 
 import java.math.BigDecimal;
-import java.util.Comparator;
-import java.util.HashMap;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -120,29 +119,26 @@ public class MainPageService {
             return Map.of();
         }
 
-        // 카테고리 id -> 그 카테고리가 속한 대분류 id (대분류 자신도 포함)
-        Map<Long, Long> rootByCategoryId = new HashMap<>();
-        for (Category c : all) {
-            Long rootId = resolveRootId(c);
-            if (rootId != null) {
-                rootByCategoryId.put(c.getId(), rootId);
-            }
-        }
-
-        // 대분류마다 따로 조회하지 않고 한 번에 가져와 묶는다.
-        Map<Long, List<Product>> productsByRoot = productRepository.findByCategoryIdInAndStatus(rootByCategoryId.keySet(), ProductStatus.LIVE)
-                .stream()
-                .collect(Collectors.groupingBy(p -> rootByCategoryId.get(p.getCategory().getId())));
+        // 대분류마다 따로 조회하지 않고 한 번에, 대분류당 PER_CATEGORY_LIMIT 건만 가져온다(product.api#160).
+        List<ProductRepository.RootProductId> newest = productRepository.findNewestLiveIdsPerRoot(PER_CATEGORY_LIMIT);
+        Map<Long, Product> productById = productRepository.findAllById(
+                newest.stream().map(ProductRepository.RootProductId::getProductId).toList()).stream()
+                .collect(Collectors.toMap(Product::getId, p -> p));
 
         Map<Long, List<Product>> picked = new LinkedHashMap<>();
         for (Category root : all) {
-            if (root.getParent() != null) {
-                continue;
+            if (root.getParent() == null) {
+                picked.put(root.getId(), new ArrayList<>());
             }
-            picked.put(root.getId(), productsByRoot.getOrDefault(root.getId(), List.of()).stream()
-                    .sorted(Comparator.comparing(Product::getCreatedAt).reversed())
-                    .limit(PER_CATEGORY_LIMIT)
-                    .toList());
+        }
+        // 조회 결과가 이미 대분류 안에서 최신순이다. 조회 사이에 상품이 삭제되거나 대분류가 추가되면
+        // 한쪽에만 있을 수 있으므로 양쪽에 다 있는 것만 담는다.
+        for (ProductRepository.RootProductId row : newest) {
+            List<Product> products = picked.get(row.getRootId());
+            Product product = productById.get(row.getProductId());
+            if (products != null && product != null) {
+                products.add(product);
+            }
         }
 
         // 요약 변환은 전체를 모아 한 번만 한다 - 대분류마다 부르면 variant/재고 조회가
@@ -156,21 +152,6 @@ public class MainPageService {
                 String.valueOf(rootId),
                 products.stream().map(p -> summaryById.get(p.getId())).filter(Objects::nonNull).toList()));
         return result;
-    }
-
-    /**
-     * 카테고리가 속한 대분류 id. 도메인상 2뎁스만 쓰지만({@code Category} 주석), 데이터가
-     * 어긋나 더 깊어지거나 순환하더라도 여기서 멈추도록 상한을 둔다.
-     */
-    private Long resolveRootId(Category category) {
-        Category current = category;
-        for (int depth = 0; depth < 10 && current != null; depth++) {
-            if (current.getParent() == null) {
-                return current.getId();
-            }
-            current = current.getParent();
-        }
-        return null;
     }
 
     /**

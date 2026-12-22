@@ -120,13 +120,20 @@ public class ProductService {
      */
     public Page<ProductSummaryResponse> listProductsPage(Long categoryId, String q, boolean includeHidden,
             int page, int size) {
+        Page<Product> products = findProducts(categoryId, q, includeHidden ? null : ProductStatus.LIVE, page, size);
+        // toSummaries 는 입력 순서를 그대로 유지한다.
+        return new PageImpl<>(toSummaries(products.getContent()), products.getPageable(), products.getTotalElements());
+    }
+
+    /** 조건에 맞는 상품 한 쪽, 최신 등록 순. {@code status} 가 null 이면 전 상태. */
+    private Page<Product> findProducts(Long categoryId, String q, ProductStatus status, int page, int size) {
         Set<Long> categoryIds = categoryId != null ? selfAndDescendants(categoryId) : null;
         String namePattern = q != null && !q.isBlank() ? "%" + escapeLike(q.toLowerCase()) + "%" : null;
 
         Specification<Product> spec = (root, query, cb) -> {
             var predicate = cb.conjunction();
-            if (!includeHidden) {
-                predicate = cb.and(predicate, cb.equal(root.get("status"), ProductStatus.LIVE));
+            if (status != null) {
+                predicate = cb.and(predicate, cb.equal(root.get("status"), status));
             }
             if (categoryIds != null) {
                 predicate = cb.and(predicate, root.get("category").get("id").in(categoryIds));
@@ -137,10 +144,7 @@ public class ProductService {
             return predicate;
         };
 
-        Page<Product> products = productRepository.findAll(spec,
-                PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "id")));
-        // toSummaries 는 입력 순서를 그대로 유지한다.
-        return new PageImpl<>(toSummaries(products.getContent()), products.getPageable(), products.getTotalElements());
+        return productRepository.findAll(spec, PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "id")));
     }
 
     /** LIKE 패턴에서 %, _ 와 이스케이프 문자 자신을 글자 그대로 만든다. */
@@ -178,14 +182,13 @@ public class ProductService {
     }
 
     /**
-     * 관리자 상품 목록(admin.front#50) - 상태와 판매자까지. 최신 등록 순.
+     * 관리자 상품 목록의 한 쪽(admin.front#50, product.api#160) - 상태와 판매자까지. 최신 등록 순.
      *
      * @param status null 이면 전 상태. 호출부(ProductController)가 staff 역할을 확인한 뒤에만 부른다.
      */
-    public List<ProductManagementSummary> listForManagement(ProductStatus status) {
-        List<Product> products = status != null
-                ? productRepository.findByStatusOrderByIdDesc(status)
-                : productRepository.findAllByOrderByIdDesc();
+    public Page<ProductManagementSummary> listForManagement(ProductStatus status, String q, int page, int size) {
+        Page<Product> found = findProducts(null, q, status, page, size);
+        List<Product> products = found.getContent();
         // toSummaries 는 입력 순서를 그대로 유지한다 - 같은 인덱스끼리 짝지어 판매자·상태를 붙인다.
         List<ProductSummaryResponse> summaries = toSummaries(products);
         List<ProductManagementSummary> result = new ArrayList<>(summaries.size());
@@ -196,7 +199,7 @@ public class ProductService {
                     s.id(), s.categoryId(), s.name(), s.price(), s.stockQuantity(), s.thumbnailUrl(),
                     p.getStatus().name(), p.getSeller().getId(), p.getSeller().getName()));
         }
-        return result;
+        return new PageImpl<>(result, found.getPageable(), found.getTotalElements());
     }
 
     /**

@@ -46,7 +46,39 @@ public interface ProductRepository extends JpaRepository<Product, Long>, JpaSpec
 
     List<Product> findByStatusOrderByIdDesc(ProductStatus status, Pageable pageable);
 
-    List<Product> findByCategoryIdInAndStatus(Collection<Long> categoryIds, ProductStatus status);
+    /**
+     * 대분류마다 하위 카테고리 전체에서 최신 LIVE 상품 {@code perRoot} 건의 id(product.api#160).
+     * 카테고리별로 최신 {@code perRoot} 건씩만 인덱스(V30)로 읽은 뒤 대분류 안에서 다시 추린다 -
+     * 상품 수가 늘어도 읽는 행은 카테고리 수에만 비례한다. 등록 시각이 같으면 id 가 큰 쪽이 먼저다.
+     */
+    @Query(nativeQuery = true, value = """
+            WITH RECURSIVE tree(category_id, root_id) AS (
+                SELECT c.id, c.id FROM categories c WHERE c.parent_id IS NULL
+                UNION ALL
+                SELECT c.id, t.root_id FROM categories c JOIN tree t ON c.parent_id = t.category_id
+            )
+            SELECT ranked.root_id AS "rootId", ranked.id AS "productId"
+            FROM (
+                SELECT t.root_id, p.id,
+                       ROW_NUMBER() OVER (PARTITION BY t.root_id ORDER BY p.created_at DESC, p.id DESC) AS rn
+                FROM tree t
+                CROSS JOIN LATERAL (
+                    SELECT x.id, x.created_at FROM products x
+                    WHERE x.category_id = t.category_id AND x.status = 'LIVE'
+                    ORDER BY x.created_at DESC, x.id DESC
+                    LIMIT :perRoot
+                ) p
+            ) ranked
+            WHERE ranked.rn <= :perRoot
+            ORDER BY ranked.root_id, ranked.rn
+            """)
+    List<RootProductId> findNewestLiveIdsPerRoot(@Param("perRoot") int perRoot);
+
+    interface RootProductId {
+        Long getRootId();
+
+        Long getProductId();
+    }
 
     /** 파트너 포털의 "내 상품" 목록(product.api#75). 상태와 무관하게 그 판매자의 전부. */
     List<Product> findBySellerIdOrderByIdDesc(Long sellerId);
@@ -58,9 +90,4 @@ public interface ProductRepository extends JpaRepository<Product, Long>, JpaSpec
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from Product p where p.id = :id")
     Optional<Product> findByIdForUpdate(@Param("id") Long id);
-
-    /** 관리자 목록 상태 필터(admin.front#50). */
-    List<Product> findByStatusOrderByIdDesc(ProductStatus status);
-
-    List<Product> findAllByOrderByIdDesc();
 }
