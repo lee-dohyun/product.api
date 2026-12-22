@@ -62,7 +62,7 @@ class ProductManagementListIntegrationTest {
         Long draft = create("관리목록 초안", "DRAFT");
         Long live = create("관리목록 판매중", "LIVE");
 
-        var all = productService.listForManagement(null);
+        var all = productService.listForManagement(null, null, 0, 100).getContent();
         assertThat(all).filteredOn(p -> p.id().equals(draft)).singleElement().satisfies(p -> {
             assertThat(p.status()).isEqualTo("DRAFT");
             assertThat(p.sellerId()).isEqualTo(1L);
@@ -70,8 +70,25 @@ class ProductManagementListIntegrationTest {
         });
         assertThat(all).extracting(p -> p.id()).contains(draft, live);
 
-        assertThat(productService.listForManagement(ProductStatus.DRAFT))
+        assertThat(productService.listForManagement(ProductStatus.DRAFT, null, 0, 100).getContent())
                 .extracting(p -> p.id()).contains(draft).doesNotContain(live);
+    }
+
+    /** product.api#160 - 한 번에 한 쪽만 읽고, 이름 검색과 전체 개수로 나머지 상품을 찾을 수 있다. */
+    @Test
+    void pagesAndSearchesByName() {
+        Long first = create("쪽나눔160 가", "LIVE");
+        Long second = create("쪽나눔160 나", "DRAFT");
+        Long third = create("쪽나눔160 다", "LIVE");
+
+        var page0 = productService.listForManagement(null, "쪽나눔160", 0, 2);
+        var page1 = productService.listForManagement(null, "쪽나눔160", 1, 2);
+
+        assertThat(page0.getTotalElements()).isEqualTo(3);
+        assertThat(page0.getContent()).extracting(p -> p.id()).containsExactly(third, second);
+        assertThat(page1.getContent()).extracting(p -> p.id()).containsExactly(first);
+        assertThat(productService.listForManagement(ProductStatus.DRAFT, "쪽나눔160", 0, 2).getContent())
+                .extracting(p -> p.id()).containsExactly(second);
     }
 
     /** product.front#36 - 공개 판매자 정보는 법정 항목만. record 에 정산 계좌 필드 자체가 없다. */

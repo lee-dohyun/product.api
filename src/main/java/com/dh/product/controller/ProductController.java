@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.NoSuchElementException;
 
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -73,14 +74,23 @@ public class ProductController {
             @RequestParam(required = false) Integer size,
             HttpServletRequest request) {
         boolean includeHidden = hiddenProductAccess.canSeeHidden(request);
+        PageRequest paging = paging(page, size);
+        return withTotalCount(productService.listProductsPage(
+                categoryId, q, includeHidden, paging.getPageNumber(), paging.getPageSize()));
+    }
+
+    /** 생략하면 기본값, 범위를 벗어나면 400. */
+    private static PageRequest paging(Integer page, Integer size) {
         int pageNumber = page != null ? page : 0;
         int pageSize = size != null ? size : DEFAULT_PAGE_SIZE;
         if (pageNumber < 0 || pageSize < 1 || pageSize > MAX_PAGE_SIZE) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "page must be >= 0 and size between 1 and " + MAX_PAGE_SIZE);
         }
-        Page<ProductSummaryResponse> result =
-                productService.listProductsPage(categoryId, q, includeHidden, pageNumber, pageSize);
+        return PageRequest.of(pageNumber, pageSize);
+    }
+
+    private static <T> ResponseEntity<List<T>> withTotalCount(Page<T> result) {
         return ResponseEntity.ok()
                 .header(TOTAL_COUNT_HEADER, String.valueOf(result.getTotalElements()))
                 .body(result.getContent());
@@ -90,14 +100,23 @@ public class ProductController {
      * 관리자 상품 목록 - 상태·판매자 포함(admin.front#50). 직원(PRODUCT_MANAGER) 전용이고, 아니면 404 로
      * 경로의 존재 자체를 숨긴다. GET 이라 AdminAuthInterceptor 가 검사하지 않으므로 여기서 판정한다.
      * 리터럴 경로라 아래 {@code /{id}} 보다 우선 매칭된다.
+     *
+     * <p>쪽 나누기와 {@code X-Total-Count} 는 공개 목록과 같다(product.api#160). {@code q} 는 이름 검색.
      */
     @GetMapping("/manage")
-    public List<ProductManagementSummary> manage(
-            @RequestParam(required = false) String status, HttpServletRequest request) {
+    public ResponseEntity<List<ProductManagementSummary>> manage(
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size,
+            HttpServletRequest request) {
         if (!hiddenProductAccess.canSeeHidden(request)) {
             throw new NoSuchElementException("not found");
         }
-        return productService.listForManagement(status != null ? ProductStatus.valueOf(status) : null);
+        PageRequest paging = paging(page, size);
+        return withTotalCount(productService.listForManagement(
+                status != null ? ProductStatus.valueOf(status) : null, q,
+                paging.getPageNumber(), paging.getPageSize()));
     }
 
     /**
