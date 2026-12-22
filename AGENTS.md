@@ -95,7 +95,7 @@ Issue를 조회해 겹치는 작업이 이미 `In Progress`인지 확인하고, 
 | 캐시 | 선언 | 키 | TTL |
 | --- | --- | --- | --- |
 | `product` | `ProductService.getProduct` | `#id` | 10분 |
-| `main-best` | `MainPageService.getBestProducts` | 인자(`limit`) | 5분 |
+| `main-best` | `MainPageService.getBestProducts` — 원본은 order.api 판매량(gateway#414), 실패·부족분은 최신순 | 인자(`limit`) | 5분 |
 | `main-new` | `MainPageService.getNewProducts` | 인자(`limit`) | 5분 |
 | `main-by-category` | `MainPageService.getProductsByCategory` | 인자 없음 | 10분 |
 | `main-banners` | `MainPageService.getBanners` | 인자 없음 | 10분 |

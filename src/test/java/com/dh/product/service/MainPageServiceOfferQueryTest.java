@@ -73,7 +73,9 @@ class MainPageServiceOfferQueryTest {
                 new PurchaseRules(productPolicyRepository, productRepository), inventoryRepository);
         mainPageService = new MainPageService(
                 productRepository, categoryRepository, productVariantRepository,
-                inventoryRepository, bannerRepository, offerService, new com.dh.product.config.SingleFlight());
+                inventoryRepository, bannerRepository, offerService, new com.dh.product.config.SingleFlight(),
+                org.mockito.Mockito.mock(ProductSalesClient.class),
+                org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
     }
 
     @Test
