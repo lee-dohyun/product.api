@@ -133,7 +133,7 @@ class ProductServiceTest {
         given(inventoryRepository.findByVariantIdIn(anyList())).willReturn(List.of(inv1, inv3));
 
         // when
-        List<ProductSummaryResponse> result = productService.listProductsPage(null, null, false, 0, 20).getContent();
+        List<ProductSummaryResponse> result = productService.listProductsPage(ProductListCondition.of(null, null), false, 0, 20).getContent();
 
         // then
         assertThat(result).hasSize(1);
@@ -343,7 +343,7 @@ class ProductServiceTest {
         given(inventoryRepository.findByVariantIdIn(anyList())).willReturn(List.of());
         given(offerRepository.findByVariantIdIn(anyCollection())).willReturn(offers);
 
-        List<ProductSummaryResponse> result = productService.listProductsPage(null, null, false, 0, 20).getContent();
+        List<ProductSummaryResponse> result = productService.listProductsPage(ProductListCondition.of(null, null), false, 0, 20).getContent();
 
         assertThat(result).extracting(ProductSummaryResponse::price)
                 .usingElementComparator(BigDecimal::compareTo)

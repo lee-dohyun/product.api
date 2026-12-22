@@ -2,6 +2,7 @@ package com.dh.product.service;
 
 import java.math.BigDecimal;
 import java.util.ArrayDeque;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.LinkedHashSet;
@@ -14,13 +15,24 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
+import jakarta.persistence.criteria.Expression;
+import jakarta.persistence.criteria.From;
+import jakarta.persistence.criteria.Join;
+import jakarta.persistence.criteria.JoinType;
+import jakarta.persistence.criteria.Nulls;
+import jakarta.persistence.criteria.Order;
+import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
+
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Caching;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 
 import com.dh.product.config.CacheNames;
@@ -30,6 +42,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.dh.product.domain.Category;
 import com.dh.product.domain.Inventory;
 import com.dh.product.domain.Offer;
+import com.dh.product.domain.OfferStatus;
 import com.dh.product.domain.Product;
 import com.dh.product.domain.ProductImage;
 import com.dh.product.domain.ProductOption;
@@ -110,27 +123,30 @@ public class ProductService {
     }
 
     /**
-     * 공개 목록의 한 쪽(product.api#107, #141). 최신 등록 순이며, 카테고리는 자기 + 모든 하위 카테고리를
-     * 포함한다(product.api#102). 상태·카테고리·검색어를 전부 쿼리에 넣는다 - 조회 후 걸러내면 쪽이 덜 차고
+     * 공개 목록의 한 쪽(product.api#107, #141). 카테고리는 자기 + 모든 하위 카테고리를 포함한다(product.api#102).
+     * 상태·카테고리·검색어·가격·재고 조건과 정렬을 전부 쿼리에 넣는다 - 조회 후 걸러내면 쪽이 덜 차고
      * total 이 틀린다.
      *
      * @param includeHidden true 면 LIVE 가 아닌 상품(DRAFT/PAUSED/ARCHIVED)도 포함한다.
      *                      관리자 화면 전용 - 호출부(ProductController)가 staff 역할을 확인한 뒤에만 true 를 준다.
      * @param page 0 부터. 범위 검사는 호출부(ProductController)가 한다.
      */
-    public Page<ProductSummaryResponse> listProductsPage(Long categoryId, String q, boolean includeHidden,
+    public Page<ProductSummaryResponse> listProductsPage(ProductListCondition condition, boolean includeHidden,
             int page, int size) {
-        Page<Product> products = findProducts(categoryId, q, includeHidden ? null : ProductStatus.LIVE, page, size);
+        Specification<Product> spec = matching(condition.categoryId(), includeHidden ? null : ProductStatus.LIVE)
+                .and(textContains(condition.q(), "name", "brand"))
+                .and(priceBetween(condition.minPrice(), condition.maxPrice()))
+                .and(condition.inStock() ? hasStock() : Specification.unrestricted())
+                .and(orderedBy(condition.sort()));
+        Page<Product> products = productRepository.findAll(spec, PageRequest.of(page, size));
         // toSummaries 는 입력 순서를 그대로 유지한다.
         return new PageImpl<>(toSummaries(products.getContent()), products.getPageable(), products.getTotalElements());
     }
 
-    /** 조건에 맞는 상품 한 쪽, 최신 등록 순. {@code status} 가 null 이면 전 상태. */
-    private Page<Product> findProducts(Long categoryId, String q, ProductStatus status, int page, int size) {
+    /** 카테고리(하위 포함)·상태 조건. null 은 조건 없음. */
+    private Specification<Product> matching(Long categoryId, ProductStatus status) {
         Set<Long> categoryIds = categoryId != null ? selfAndDescendants(categoryId) : null;
-        String namePattern = q != null && !q.isBlank() ? "%" + escapeLike(q.toLowerCase()) + "%" : null;
-
-        Specification<Product> spec = (root, query, cb) -> {
+        return (root, query, cb) -> {
             var predicate = cb.conjunction();
             if (status != null) {
                 predicate = cb.and(predicate, cb.equal(root.get("status"), status));
@@ -138,13 +154,99 @@ public class ProductService {
             if (categoryIds != null) {
                 predicate = cb.and(predicate, root.get("category").get("id").in(categoryIds));
             }
-            if (namePattern != null) {
-                predicate = cb.and(predicate, cb.like(cb.lower(root.get("name")), namePattern, '\\'));
-            }
             return predicate;
         };
+    }
 
-        return productRepository.findAll(spec, PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "id")));
+    /**
+     * 컬럼 중 하나에 검색어가 들어 있는가(대소문자 무시). 식이 V31 의 트라이그램 인덱스 식
+     * {@code lower(컬럼)} 과 같아야 인덱스를 탄다.
+     */
+    private static Specification<Product> textContains(String q, String... columns) {
+        if (q == null || q.isBlank()) {
+            return Specification.unrestricted();
+        }
+        String pattern = "%" + escapeLike(q.toLowerCase()) + "%";
+        return (root, query, cb) -> cb.or(Arrays.stream(columns)
+                .map(column -> cb.like(cb.lower(root.get(column)), pattern, '\\'))
+                .toArray(Predicate[]::new));
+    }
+
+    /**
+     * 대표가가 범위 안인 상품. 상품마다 서브쿼리를 돌리지 않고 한 번 집계한 결과에 IN 으로 맞춘다 -
+     * 상품 3만 건 격리 DB 에서 상품마다 구하면 정렬 한 번이 593ms, 집계하면 204ms 였다(gateway#413).
+     */
+    private static Specification<Product> priceBetween(Long minPrice, Long maxPrice) {
+        if (minPrice == null && maxPrice == null) {
+            return Specification.unrestricted();
+        }
+        return (root, query, cb) -> {
+            Subquery<Long> priced = query.subquery(Long.class);
+            Root<ProductVariant> variant = priced.from(ProductVariant.class);
+            Expression<BigDecimal> price = representativePrice(variant, cb);
+            List<Predicate> range = new ArrayList<>();
+            if (minPrice != null) {
+                range.add(cb.greaterThanOrEqualTo(price, BigDecimal.valueOf(minPrice)));
+            }
+            if (maxPrice != null) {
+                range.add(cb.lessThanOrEqualTo(price, BigDecimal.valueOf(maxPrice)));
+            }
+            Expression<Long> productId = variant.get("product").get("id");
+            priced.select(productId)
+                    .where(cb.isTrue(variant.get("active")))
+                    .groupBy(productId)
+                    .having(range.toArray(Predicate[]::new));
+            return root.get("id").in(priced);
+        };
+    }
+
+    /**
+     * 화면에 보이는 대표가({@link OfferService#representativePrice})와 같은 값의 집계식(gateway#413) -
+     * 활성 SKU 마다 ACTIVE 오퍼 최저가(없으면 SKU 가격), 그중 최저. 규칙을 바꾸면 양쪽을 함께 고친다.
+     * {@code variant} 를 활성 SKU 로 한정하고 상품별로 묶는 것은 호출부가 한다.
+     */
+    private static Expression<BigDecimal> representativePrice(From<?, ProductVariant> variant, CriteriaBuilder cb) {
+        Join<ProductVariant, Offer> offer = variant.join(Offer.class, JoinType.LEFT);
+        offer.on(cb.equal(offer.get("variant"), variant), cb.equal(offer.get("status"), OfferStatus.ACTIVE));
+        return cb.min(cb.coalesce(offer.<BigDecimal>get("price"), variant.<BigDecimal>get("price")));
+    }
+
+    /** 활성 SKU 중 하나라도 재고가 있는가. 목록의 「품절」 표시(활성 SKU 재고 합계 0)의 반대다. */
+    private static Specification<Product> hasStock() {
+        return (root, query, cb) -> {
+            Subquery<Integer> stocked = query.subquery(Integer.class);
+            Root<Inventory> inventory = stocked.from(Inventory.class);
+            Join<Inventory, ProductVariant> variant = inventory.join("variant");
+            stocked.select(cb.literal(1)).where(
+                    cb.equal(variant.get("product"), root),
+                    cb.isTrue(variant.get("active")),
+                    cb.greaterThan(inventory.get("quantity"), 0));
+            return cb.exists(stocked);
+        };
+    }
+
+    /** 정렬만 얹는다(조건 없음). 개수 쿼리에는 정렬을 붙이지 않는다. */
+    private static Specification<Product> orderedBy(ProductSort sort) {
+        return (root, query, cb) -> {
+            if (query.getResultType() == Product.class) {
+                Order newest = cb.desc(root.get("id"));
+                switch (sort) {
+                    case LATEST -> query.orderBy(newest);
+                    case PRICE_ASC -> query.orderBy(cb.asc(priceOf(root, query, cb), Nulls.LAST), newest);
+                    case PRICE_DESC -> query.orderBy(cb.desc(priceOf(root, query, cb), Nulls.LAST), newest);
+                    case RATING_DESC -> query.orderBy(cb.desc(root.get("ratingAvg"), Nulls.LAST), newest);
+                }
+            }
+            return cb.conjunction();
+        };
+    }
+
+    /** 정렬용 대표가. 활성 SKU 를 조인해 상품별로 묶는다. 활성 SKU 가 없는 상품은 null 이다. */
+    private static Expression<BigDecimal> priceOf(Root<Product> product, CriteriaQuery<?> query, CriteriaBuilder cb) {
+        Join<Product, ProductVariant> variant = product.join("variants", JoinType.LEFT);
+        variant.on(cb.isTrue(variant.get("active")));
+        query.groupBy(product.get("id"));
+        return representativePrice(variant, cb);
     }
 
     /** LIKE 패턴에서 %, _ 와 이스케이프 문자 자신을 글자 그대로 만든다. */
@@ -187,7 +289,9 @@ public class ProductService {
      * @param status null 이면 전 상태. 호출부(ProductController)가 staff 역할을 확인한 뒤에만 부른다.
      */
     public Page<ProductManagementSummary> listForManagement(ProductStatus status, String q, int page, int size) {
-        Page<Product> found = findProducts(null, q, status, page, size);
+        Page<Product> found = productRepository.findAll(
+                matching(null, status).and(textContains(q, "name")).and(orderedBy(ProductSort.LATEST)),
+                PageRequest.of(page, size));
         List<Product> products = found.getContent();
         // toSummaries 는 입력 순서를 그대로 유지한다 - 같은 인덱스끼리 짝지어 판매자·상태를 붙인다.
         List<ProductSummaryResponse> summaries = toSummaries(products);
