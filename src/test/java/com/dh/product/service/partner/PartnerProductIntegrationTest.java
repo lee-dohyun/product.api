@@ -39,6 +39,7 @@ import com.dh.product.dto.SubmissionDtos.ProductAttributeValue;
 import com.dh.product.repository.CategoryRepository;
 import com.dh.product.repository.SellerCategoryPermissionRepository;
 import com.dh.product.repository.SellerRepository;
+import com.dh.product.service.ProductListCondition;
 import com.dh.product.service.ProductService;
 import com.dh.product.service.submission.ProductSubmissionService;
 import com.dh.product.service.submission.SubmissionValidationPublisher;
@@ -138,7 +139,7 @@ class PartnerProductIntegrationTest {
         Long id = partnerProductService.create(partner.getId(), foodRequest("숨김 사과")).id();
 
         assertThat(partnerProductService.get(partner.getId(), id).status()).isEqualTo("DRAFT");
-        assertThat(productService.listProductsPage(FRESH_FOOD_CATEGORY_ID, null, false, 0, 20).getContent())
+        assertThat(productService.listProductsPage(ProductListCondition.of(FRESH_FOOD_CATEGORY_ID, null), false, 0, 20).getContent())
                 .noneMatch(p -> p.id().equals(id));
         assertThat(partnerProductService.list(partner.getId()))
                 .anyMatch(p -> p.id().equals(id) && p.status().equals("DRAFT") && p.submissionStatus() == null);
@@ -181,7 +182,7 @@ class PartnerProductIntegrationTest {
 
         submissionService.approve(latest.id(), "reviewer@posselect.com", null);
 
-        assertThat(productService.listProductsPage(FRESH_FOOD_CATEGORY_ID, null, false, 0, 20).getContent())
+        assertThat(productService.listProductsPage(ProductListCondition.of(FRESH_FOOD_CATEGORY_ID, null), false, 0, 20).getContent())
                 .anyMatch(p -> p.id().equals(id));
         assertThatThrownBy(() -> partnerProductService.update(partner.getId(), id, foodRequest("판매 중 수정")))
                 .isInstanceOf(IllegalStateException.class);
