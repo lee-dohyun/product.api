@@ -9,6 +9,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.cache.RedisCacheConfiguration;
 import org.springframework.data.redis.cache.RedisCacheManager;
+import org.springframework.data.redis.cache.RedisCacheWriter;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.serializer.Jackson2JsonRedisSerializer;
 import org.springframework.data.redis.serializer.RedisSerializationContext;
@@ -114,7 +115,10 @@ public class RedisConfig {
         ObjectMapper mapper = cacheObjectMapper();
         Map<String, CacheSpec> specs = cacheSpecs(mapper);
 
-        RedisCacheManager.RedisCacheManagerBuilder builder = RedisCacheManager.builder(connectionFactory)
+        RedisCacheManager.RedisCacheManagerBuilder builder = RedisCacheManager
+                // 기본 writer 는 Lettuce 에서 put·evict·clear 명령을 보내기만 하고 돌아와, 캐시를 비운 직후의
+                // 조회가 옛 값을 읽는다(gateway#430). immediateWrites 는 Redis 응답까지 기다린다.
+                .builder(RedisCacheWriter.create(connectionFactory, writer -> writer.immediateWrites()))
                 // 기본값은 "등록되지 않은 캐시"를 위한 안전망이 아니다 - 어떤 타입이든 받아주는
                 // 직렬화기가 없기 때문이다. 등록 누락은 cacheSpecs 대조 테스트가 막는다.
                 .cacheDefaults(baseConfig(specs.get(CacheNames.PRODUCT)));

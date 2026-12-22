@@ -19,8 +19,8 @@ import lombok.RequiredArgsConstructor;
 /**
  * 메인 배너 관리 (gateway#415). 쓰기는 전부 {@code main-banners} 캐시를 비운다.
  *
- * <p>{@code @CacheEvict(allEntries = true)} 를 쓰지 않는다. Spring Data Redis 의 {@code clear()} 는 삭제가 끝나기
- * 전에 돌아와서, 저장 직후의 조회가 옛 목록을 읽는다. {@code invalidate()} 는 끝날 때까지 기다린다.
+ * <p>{@code invalidate()} 는 writer 설정과 무관하게 삭제가 끝날 때까지 기다린다. {@code clear()}·{@code evict()} 는
+ * {@code RedisConfig} 의 {@code immediateWrites()} 덕분에 기다린다(gateway#430).
  *
  * <p>여기에 {@code @Transactional} 을 붙이지 말 것 - 이유는 {@link BannerStore} 주석 참고.
  */
