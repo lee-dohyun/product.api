@@ -29,7 +29,8 @@ public class WebConfig implements WebMvcConfigurer {
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(adminAuthInterceptor)
                 .addPathPatterns("/api/products/**", "/api/categories/**", "/api/sellers/**",
-                        "/api/submissions/**", "/api/admin/reviews/**", "/api/admin/banners/**")
+                        "/api/submissions/**", "/api/admin/reviews/**", "/api/admin/banners/**",
+                        "/api/admin/audit-logs/**")
                 .excludePathPatterns("/api/products/qa", "/api/products/*/reviews",
                         "/api/products/*/reviews/eligible");
         // 파트너 API(product.api#75) - staff 가 아니라 partner realm 토큰으로 인증한다. 관리 API 경로와
