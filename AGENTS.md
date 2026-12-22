@@ -105,7 +105,7 @@ Issue를 조회해 겹치는 작업이 이미 `In Progress`인지 확인하고, 
   (차감·복원) 전부 `@CacheEvict(cacheNames = {"main-best","main-new","main-by-category"}, allEntries =
   true)`를 갖고 있다(인자 기반 키라 개별 eviction은 안 통해서 `allEntries = true`가 필수). 새 쓰기
   경로를 추가하면 이 세 캐시도 같이 evict해야 한다.
-- **`main-banners`는 `BannerService`(gateway#415)의 생성·수정·삭제가 `allEntries = true`로 비운다.** 트랜잭션은
+- **`main-banners`는 `BannerService`(gateway#415)의 생성·수정·삭제가 `Cache.invalidate()`로 비운다.** `@CacheEvict(allEntries = true)`는 Redis 삭제를 기다리지 않아 저장 직후 옛 목록이 읽힌다. 트랜잭션은
   `BannerStore`에 따로 있다 — 커밋 뒤에 비워야 하므로 두 클래스를 합치거나 `BannerService`에
   `@Transactional`을 붙이지 말 것. 노출 기간(`starts_at`/`ends_at`)의 시작·종료 순간에는 비우는 주체가 없어
   최대 TTL(10분)만큼 늦는다. 배너 배경색은 `BannerRules.BG_COLORS`에 있는 토큰만 저장된다(V7 사고).

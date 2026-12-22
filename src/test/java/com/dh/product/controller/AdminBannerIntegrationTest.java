@@ -82,7 +82,7 @@ class AdminBannerIntegrationTest {
         mvc = MockMvcBuilders.webAppContextSetup(context).build();
         jdbc.update("DELETE FROM banners WHERE idempotency_key IS NOT NULL");
         jdbc.update("DELETE FROM admin_audit_logs");
-        cacheManager.getCache(CacheNames.MAIN_BANNERS).clear();
+        cacheManager.getCache(CacheNames.MAIN_BANNERS).invalidate();
         for (String role : List.of("PRODUCT_MANAGER", "ORDER_MANAGER", "MEMBER_MANAGER", "SYSTEM_ADMIN")) {
             when(verifier.verify(role)).thenReturn(new AdminPrincipal("sub-" + role, role + "@x", Set.of(role)));
         }
@@ -115,6 +115,25 @@ class AdminBannerIntegrationTest {
 
     private ResultActions publicTitles(org.springframework.test.web.servlet.ResultMatcher matcher) throws Exception {
         return call(get(PUBLIC), null).andExpect(status().isOk()).andExpect(matcher);
+    }
+
+    /**
+     * Spring Data Redis 의 clear() 는 삭제가 끝나기 전에 돌아온다. 한 번만 보면 대개 통과하므로 반복한다.
+     */
+    @Test
+    @DisplayName("저장 직후 조회가 옛 배너를 읽는 일이 반복해도 없다")
+    void writesAreVisibleImmediately() throws Exception {
+        create("k-loop", body("loop-start", true, null, null)).andExpect(status().isCreated());
+        Long id = idOf("k-loop");
+        int stale = 0;
+        for (int i = 0; i < 200; i++) {
+            call(get(PUBLIC), null).andExpect(status().isOk());
+            call(put(ADMIN + "/" + id).content(body("loop-" + i, true, null, null)), "PRODUCT_MANAGER")
+                    .andExpect(status().isOk());
+            String seen = call(get(PUBLIC), null).andReturn().getResponse().getContentAsString();
+            stale += seen.contains("\"loop-" + i + "\"") ? 0 : 1;
+        }
+        assertThat(stale).isZero();
     }
 
     @Test

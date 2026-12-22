@@ -35,8 +35,8 @@ Five cache names exist, all configured in `config/RedisConfig.java` via `cacheSp
 Two things people used to assume that are now wrong (both were true once, both got fixed — don't re-describe the old state):
 
 - **`main-best`/`main-new`/`main-by-category` used to use `GenericJackson2JsonRedisSerializer`, and it broke production twice.** `ProductSummaryResponse` is a `record` (implicitly final), so Jackson's `activateDefaultTyping(..., NON_FINAL)` never wrote a `@class` id for the list elements — only the outer non-final `ArrayList` got one. On read, list elements needed a type id that was never written, so **every cache hit after the first miss threw a `SerializationException`** (product.api#33). `store.front` swallows the exception and returns an empty array, so the visible symptom was "the section is just missing," not an error. The fix was switching every cache to a **fixed-type** serializer (no `@class` needed at all) — see `RedisConfig` class javadoc for the full story and `MainCacheSerializationTest` for the regression test. **Do not reintroduce `GenericJackson2JsonRedisSerializer` for any cache here.**
-- **`main-banners` is evicted by the banner admin writes (gateway#415).** `BannerService.create/update/delete` carry
-  `@CacheEvict(cacheNames = CacheNames.MAIN_BANNERS, allEntries = true)` and delegate to `BannerStore`, which owns the
+- **`main-banners` is evicted by the banner admin writes (gateway#415).** `BannerService.create/update/delete` call
+  `Cache.invalidate()` (synchronous; `@CacheEvict(allEntries = true)` returns before Redis deletes) and delegate to `BannerStore`, which owns the
   transaction, so eviction runs after commit. Keep them separate. Crossing `starts_at`/`ends_at` evicts nothing, so a
   scheduled start/end can lag by up to the TTL. `AdminBannerIntegrationTest` verifies this against a real Redis.
 - **`ProductService.listProducts` is still not cached.** Only single-product detail is.
