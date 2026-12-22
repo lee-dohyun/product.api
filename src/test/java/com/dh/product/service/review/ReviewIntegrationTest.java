@@ -13,14 +13,20 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.math.BigDecimal;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -111,6 +117,54 @@ class ReviewIntegrationTest {
 
         productId = jdbc.queryForObject("SELECT id FROM products ORDER BY id ASC LIMIT 1", Long.class);
         jdbc.update("UPDATE products SET rating_avg = NULL, review_count = 0 WHERE id = ?", productId);
+    }
+
+    @ParameterizedTest(name = "[{index}] {0} -> {1}")
+    @MethodSource("gatewayUserNames")
+    @DisplayName("게이트웨이가 URL 인코딩한 작성자 이름을 풀어서 저장하고 상세·내 리뷰·관리자에 그대로 보여준다 (product.api#161)")
+    void decodesGatewayEncodedAuthorName(String headerValue, String expected) throws Exception {
+        given(orderReviewClient.checkEligibility(161L, "user-161", productId))
+                .willReturn(new EligibilityCheck(true, 1610L, 161L, productId, null));
+        given(adminJwtVerifier.verify(anyString()))
+                .willReturn(new AdminPrincipal("admin", "admin", Set.of("SYSTEM_ADMIN")));
+
+        var request = post("/api/products/{id}/reviews", productId)
+                .header("X-User-Id", "user-161")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"orderItemId": 161, "rating": 5, "content": "좋아요"}
+                        """);
+        if (headerValue != null) {
+            request.header("X-User-Name", headerValue);
+        }
+        mockMvc.perform(request).andExpect(status().isCreated());
+
+        assertThat(jdbc.queryForObject("SELECT author_display_name FROM product_reviews", String.class))
+                .isEqualTo(expected);
+        mockMvc.perform(get("/api/products/{id}/reviews", productId))
+                .andExpect(jsonPath("$.items[0].authorDisplayName").value(expected));
+        mockMvc.perform(get("/api/reviews/me").header("X-User-Id", "user-161"))
+                .andExpect(jsonPath("$[0].authorDisplayName").value(expected));
+        mockMvc.perform(get("/api/admin/reviews").header("Authorization", "Bearer t"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].authorDisplayName").value(expected));
+    }
+
+    static Stream<Arguments> gatewayUserNames() {
+        return Stream.of(
+                Arguments.of(encode("등급테스트"), "등급테스트"),
+                Arguments.of(encode("John Smith"), "John Smith"),
+                Arguments.of("John", "John"),
+                // 인코딩된 길이가 아니라 실제 이름 길이로 64자를 센다
+                Arguments.of(encode("가".repeat(70)), "가".repeat(64)),
+                // 인코딩 형식이 아니면 그대로 둔다
+                Arguments.of("100%", "100%"),
+                Arguments.of("", "구매고객"),
+                Arguments.of(null, "구매고객"));
+    }
+
+    private static String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
     @Test
