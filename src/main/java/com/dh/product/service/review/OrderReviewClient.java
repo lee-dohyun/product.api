@@ -13,8 +13,11 @@ import java.util.List;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+
+import com.dh.product.config.RequestCorrelationFilter;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -69,10 +72,10 @@ public class OrderReviewClient {
         String encodedUser = URLEncoder.encode(userId, StandardCharsets.UTF_8);
         URI uri = URI.create(baseUrl + "/internal/orders/review-eligibility?userId="
                 + encodedUser + "&productId=" + productId);
-        HttpRequest request = HttpRequest.newBuilder(uri)
+        HttpRequest request = withCorrelationHeader(HttpRequest.newBuilder(uri)
                 .GET()
                 .timeout(REQUEST_TIMEOUT)
-                .header("Accept", "application/json")
+                .header("Accept", "application/json"))
                 .build();
         try {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
@@ -98,10 +101,10 @@ public class OrderReviewClient {
         String encodedUser = URLEncoder.encode(userId, StandardCharsets.UTF_8);
         URI uri = URI.create(baseUrl + "/internal/orders/items/" + orderItemId
                 + "/review-eligibility?userId=" + encodedUser + "&productId=" + productId);
-        HttpRequest request = HttpRequest.newBuilder(uri)
+        HttpRequest request = withCorrelationHeader(HttpRequest.newBuilder(uri)
                 .GET()
                 .timeout(REQUEST_TIMEOUT)
-                .header("Accept", "application/json")
+                .header("Accept", "application/json"))
                 .build();
         try {
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
@@ -120,5 +123,13 @@ public class OrderReviewClient {
             log.warn("order.api 리뷰 단건 자격 검증 호출 오류: orderItemId={}", orderItemId, e);
             throw new ReviewOrderApiUnavailableException("주문 서비스에 연결할 수 없습니다.", e);
         }
+    }
+
+    private static HttpRequest.Builder withCorrelationHeader(HttpRequest.Builder builder) {
+        String requestId = MDC.get(RequestCorrelationFilter.MDC_REQUEST_ID);
+        if (requestId != null && !requestId.isBlank()) {
+            builder.header(RequestCorrelationFilter.REQUEST_ID_HEADER, requestId);
+        }
+        return builder;
     }
 }
