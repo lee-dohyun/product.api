@@ -105,10 +105,14 @@ Issue를 조회해 겹치는 작업이 이미 `In Progress`인지 확인하고, 
   (차감·복원) 전부 `@CacheEvict(cacheNames = {"main-best","main-new","main-by-category"}, allEntries =
   true)`를 갖고 있다(인자 기반 키라 개별 eviction은 안 통해서 `allEntries = true`가 필수). 새 쓰기
   경로를 추가하면 이 세 캐시도 같이 evict해야 한다.
-- **`main-banners`는 `BannerService`(gateway#415)의 생성·수정·삭제가 `Cache.invalidate()`로 비운다.** `@CacheEvict(allEntries = true)`는 Redis 삭제를 기다리지 않아 저장 직후 옛 목록이 읽힌다. 트랜잭션은
+- **`main-banners`는 `BannerService`(gateway#415)의 생성·수정·삭제가 `Cache.invalidate()`로 비운다.** 트랜잭션은
   `BannerStore`에 따로 있다 — 커밋 뒤에 비워야 하므로 두 클래스를 합치거나 `BannerService`에
   `@Transactional`을 붙이지 말 것. 노출 기간(`starts_at`/`ends_at`)의 시작·종료 순간에는 비우는 주체가 없어
   최대 TTL(10분)만큼 늦는다. 배너 배경색은 `BannerRules.BG_COLORS`에 있는 토큰만 저장된다(V7 사고).
+- **`RedisConfig`의 `immediateWrites()`를 빼지 말 것**(gateway#430). Spring Data Redis 4의 기본 writer는
+  Lettuce에서 `put`·`evict`·`clear`(`@CacheEvict` 포함) 명령을 보내기만 하고 돌아와, 비운 직후 조회가 옛 값을
+  읽는다. 대신 캐시 쓰기마다 Redis 왕복을 기다리고, **Redis 장애 시 비우기가 예외를 던진다** — 재고
+  차감·복원처럼 트랜잭션 안에서 evict하는 경로는 같이 롤백된다. `RedisCacheEvictionVisibilityTest`가 지킨다.
 - `product` 캐시는 `ProductService`의 update/delete/variant 계열이 `#id`/`#productId`로 evict하고,
   재고 쪽은 `InventoryDeductor`가 `CacheManager`로 직접 evict한다(`ProductService`를 참조하면 순환
   의존이라 일부러 이렇게 뒀다).
@@ -182,7 +186,8 @@ Issue를 조회해 겹치는 작업이 이미 `In Progress`인지 확인하고, 
 이 방식으로만 검증이 성립한다(캐논 §3, posselect #211). 목 기반 단위 테스트만으로 "멱등하다"고 쓰지 말 것.
 
 다만 그 테스트들은 Redis 컨테이너를 피하려고 캐시 매니저를 `ConcurrentMapCacheManager`로 갈아끼운다
-(`LocalCacheConfig`). **즉 캐시 동작은 테스트가 덮지 않는 층이다** — 캐시를 건드렸다면 엔드포인트를
+(`LocalCacheConfig`). 실제 Redis로 도는 캐시 시험은 `RedisCacheEvictionVisibilityTest`(비운 직후 조회)와
+`AdminBannerIntegrationTest`(배너)뿐이다. **그 밖의 캐시 동작은 테스트가 덮지 않는 층이다** — 캐시를 건드렸다면 엔드포인트를
 직접 읽고, 쓰고, 다시 읽어 확인하고 무엇을 했는지 명시한다.
 
 ## 관련 서비스

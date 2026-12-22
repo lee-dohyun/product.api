@@ -36,7 +36,7 @@ Two things people used to assume that are now wrong (both were true once, both g
 
 - **`main-best`/`main-new`/`main-by-category` used to use `GenericJackson2JsonRedisSerializer`, and it broke production twice.** `ProductSummaryResponse` is a `record` (implicitly final), so Jackson's `activateDefaultTyping(..., NON_FINAL)` never wrote a `@class` id for the list elements — only the outer non-final `ArrayList` got one. On read, list elements needed a type id that was never written, so **every cache hit after the first miss threw a `SerializationException`** (product.api#33). `store.front` swallows the exception and returns an empty array, so the visible symptom was "the section is just missing," not an error. The fix was switching every cache to a **fixed-type** serializer (no `@class` needed at all) — see `RedisConfig` class javadoc for the full story and `MainCacheSerializationTest` for the regression test. **Do not reintroduce `GenericJackson2JsonRedisSerializer` for any cache here.**
 - **`main-banners` is evicted by the banner admin writes (gateway#415).** `BannerService.create/update/delete` call
-  `Cache.invalidate()` (synchronous; `@CacheEvict(allEntries = true)` returns before Redis deletes) and delegate to `BannerStore`, which owns the
+  `Cache.invalidate()` and delegate to `BannerStore`, which owns the
   transaction, so eviction runs after commit. Keep them separate. Crossing `starts_at`/`ends_at` evicts nothing, so a
   scheduled start/end can lag by up to the TTL. `AdminBannerIntegrationTest` verifies this against a real Redis.
 - **`ProductService.listProducts` is still not cached.** Only single-product detail is.
@@ -96,6 +96,12 @@ Two things people used to assume that are now wrong (both were true once, both g
    `@Cacheable(sync = true)` is a no-op with the non-locking Redis writer this app uses, and the locking writer
    takes a Redis lock on every cache *hit*. Any argument that changes the result (e.g. `limit`) must be part of
    the SingleFlight key, or callers receive each other's results. `product:{id}` is deliberately not wrapped.
+10. **`RedisConfig` must keep `immediateWrites()`** (gateway#430). The default Spring Data Redis 4 writer sends
+    `put`/`evict`/`clear` (and so `@CacheEvict`) over Lettuce without waiting, so a read right after an eviction can
+    return the old value. `RedisCacheEvictionVisibilityTest` reproduces this against a real Redis. The cost: cache
+    writes wait for a round trip and throw when Redis is down, so an eviction inside a transaction
+    (`InventoryDeductor`, `InventoryService`, `ReviewStore`) rolls that transaction back. This does not fix the
+    before-commit race in item 5.
 
 ## How to verify
 
@@ -104,7 +110,8 @@ Two things people used to assume that are now wrong (both were true once, both g
 ```
 
 Testcontainers boots a real PostgreSQL here, so repository-level behaviour is genuinely exercised — but the
-cache manager is replaced with an in-memory one in those tests, so a Redis assertion needs its own test
+cache manager is replaced with an in-memory one in most of those tests (exceptions on a real Redis:
+`RedisCacheEvictionVisibilityTest`, `AdminBannerIntegrationTest`), so a Redis assertion needs its own test
 that primes the cache, performs the write, and re-reads. Absent that, verify against the running service:
 read the endpoint, perform the write, read again, and confirm the value changed. **State in your summary
 which of the two you actually did** — "the tests pass" is not evidence about the cache.
