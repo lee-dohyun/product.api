@@ -1,5 +1,7 @@
 package com.dh.product.controller;
 
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 import org.springframework.data.domain.Page;
@@ -72,7 +74,8 @@ public class ReviewController {
         if (userId == null || userId.isBlank()) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
         }
-        ReviewResponse created = reviewService.createReview(productId, userId, userName, request);
+        ReviewResponse created = reviewService.createReview(
+                productId, userId, decodeUserName(userName), request);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -114,6 +117,21 @@ public class ReviewController {
         }
         String reason = request != null ? request.reason() : null;
         return ResponseEntity.ok(reviewService.reportReview(reviewId, userId, reason));
+    }
+
+    /**
+     * 게이트웨이는 {@code X-User-Name} 을 URL 인코딩해 넘긴다(헤더는 ISO-8859-1 만 안전, product.api#161).
+     * 인코딩 형식이 아닌 값은 작성을 막지 않고 받은 그대로 쓴다.
+     */
+    private static String decodeUserName(String headerValue) {
+        if (headerValue == null) {
+            return null;
+        }
+        try {
+            return URLDecoder.decode(headerValue, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return headerValue;
+        }
     }
 
     private static PageRequest pageRequest(int page, int size) {
