@@ -89,7 +89,7 @@ jobs:
       # 위 보고 단계와 나눈 이유: severity 를 좁히면 SARIF 에서 HIGH·MEDIUM 이 빠져 Code Scanning 에서 안 보인다.
       # ignore-unfixed 를 끄지 말 것 - 수정본 없는 CVE 가 배포를 무기한 막는다.
       - name: Gate on fixable CRITICAL vulnerabilities
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ secrets.DOCKERHUB_USERNAME }}/${{ env.PROJECT_NAME }}:${{ github.sha }}
