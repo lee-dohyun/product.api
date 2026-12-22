@@ -77,6 +77,9 @@ class MainPageCacheEvictionTest {
     }
 
     @Autowired private MainPageService mainPageService;
+    /** 판매량 조회(order.api)는 이 테스트의 대상이 아니다 - 없는 호스트를 찾느라 기다리지 않게 한다. */
+    @org.springframework.test.context.bean.override.mockito.MockitoBean
+    private ProductSalesClient productSalesClient;
     @Autowired private ProductService productService;
     @Autowired private InventoryDeductionService deductionService;
     @Autowired private CacheManager cacheManager;

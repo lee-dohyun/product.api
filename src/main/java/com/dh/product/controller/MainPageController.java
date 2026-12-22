@@ -28,7 +28,7 @@ public class MainPageController {
 
     @GetMapping("/best")
     public List<ProductSummaryResponse> getBestProducts(@RequestParam(defaultValue = "10") int limit) {
-        return mainPageService.getBestProducts(Math.min(limit, 20));
+        return mainPageService.getBestProducts(Math.clamp(limit, 1, 20));
     }
 
     @GetMapping("/new")

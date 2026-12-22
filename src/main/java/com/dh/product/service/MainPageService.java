@@ -17,7 +17,10 @@ import com.dh.product.config.CacheNames;
 import com.dh.product.config.SingleFlight;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.dh.product.domain.Banner;
 import com.dh.product.domain.Category;
@@ -48,6 +51,8 @@ public class MainPageService {
     private final BannerRepository bannerRepository;
     private final OfferService offerService;
     private final SingleFlight singleFlight;
+    private final ProductSalesClient productSalesClient;
+    private final TransactionTemplate readOnlyTransaction;
 
     public MainPageService(
             ProductRepository productRepository,
@@ -56,7 +61,9 @@ public class MainPageService {
             InventoryRepository inventoryRepository,
             BannerRepository bannerRepository,
             OfferService offerService,
-            SingleFlight singleFlight) {
+            SingleFlight singleFlight,
+            ProductSalesClient productSalesClient,
+            PlatformTransactionManager transactionManager) {
         this.productRepository = productRepository;
         this.categoryRepository = categoryRepository;
         this.productVariantRepository = productVariantRepository;
@@ -64,6 +71,9 @@ public class MainPageService {
         this.bannerRepository = bannerRepository;
         this.offerService = offerService;
         this.singleFlight = singleFlight;
+        this.productSalesClient = productSalesClient;
+        this.readOnlyTransaction = new TransactionTemplate(transactionManager);
+        this.readOnlyTransaction.setReadOnly(true);
     }
 
     // 이 클래스의 @Cacheable 메서드는 본문을 SingleFlight 로 감싼다(posselect-shell#27). 캐시가 비는 순간
@@ -71,17 +81,52 @@ public class MainPageService {
     // @Cacheable(sync = true) 를 쓰지 않는 이유는 SingleFlight 주석 참고.
 
     /**
-     * 베스트 상품 목록 반환.
-     * <p>현재는 실제 판매량 상위가 아니라 단순 ID 역순으로 반환되어 신상품(getNewProducts)과
-     * 동일한 목록이 반환되는 기술 부채가 있습니다.
-     * <p>TODO: Phase 4에서 order.api의 주문 항목을 N일 롤링으로 집계해 실제 판매량 상위로 교체해야 합니다. (이슈: lee-dohyun/product.api#26)
+     * 판매량 상위에서 받아 올 후보 수. 그 사이 숨겨지거나 삭제된 상품이 섞여 있어 노출 개수(최대 20)보다 넉넉히 받는다.
+     */
+    private static final int BEST_CANDIDATES = 100;
+
+    /**
+     * 베스트 상품 — 최근 판매량 상위의 LIVE 상품(gateway#414). 판매 데이터가 모자라거나 order.api 가 답하지 못하면
+     * 나머지를 최신 등록순으로 채운다. 그 결과도 캐시되므로 장애가 풀려도 TTL(5분)만큼 최신순이 남을 수 있다.
+     *
+     * <p>클래스 레벨 트랜잭션에서 일부러 뺀다({@code NOT_SUPPORTED}) — 그대로 두면 원격 호출을 기다리는 동안(그리고
+     * SingleFlight 에서 다른 요청의 적재를 기다리는 동안) DB 커넥션을 쥔다. DB 조회는 호출이 끝난 뒤 따로 묶는다.
      */
     @Cacheable(cacheNames = CacheNames.MAIN_BEST)
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public List<ProductSummaryResponse> getBestProducts(int limit) {
         return singleFlight.load(CacheNames.MAIN_BEST + ":" + limit, () -> {
-            List<Product> products = productRepository.findByStatusOrderByIdDesc(ProductStatus.LIVE, PageRequest.of(0, limit));
-            return toSummaryResponses(products);
+            List<Long> ranking = topSellingProductIds();
+            return readOnlyTransaction.execute(status -> toSummaryResponses(pickBest(ranking, limit)));
         });
+    }
+
+    private List<Long> topSellingProductIds() {
+        try {
+            return productSalesClient.topSellingProductIds(BEST_CANDIDATES);
+        } catch (RuntimeException e) {
+            log.warn("판매량을 조회하지 못해 베스트 상품을 최신순으로 대신한다", e);
+            return List.of();
+        }
+    }
+
+    private List<Product> pickBest(List<Long> ranking, int limit) {
+        Map<Long, Product> liveById = productRepository.findByIdInAndStatus(ranking, ProductStatus.LIVE).stream()
+                .collect(Collectors.toMap(Product::getId, p -> p));
+        // 순위는 조회 결과가 아니라 ranking 의 순서다 - IN 조회는 순서를 보장하지 않는다.
+        Map<Long, Product> picked = new LinkedHashMap<>();
+        ranking.stream().map(liveById::get).filter(Objects::nonNull).limit(limit)
+                .forEach(p -> picked.put(p.getId(), p));
+        if (picked.size() < limit) {
+            // limit 건을 읽으면 이미 고른 상품과 전부 겹쳐도 모자란 만큼은 항상 채워진다.
+            for (Product p : productRepository.findByStatusOrderByIdDesc(ProductStatus.LIVE, PageRequest.of(0, limit))) {
+                if (picked.size() == limit) {
+                    break;
+                }
+                picked.putIfAbsent(p.getId(), p);
+            }
+        }
+        return List.copyOf(picked.values());
     }
 
     @Cacheable(cacheNames = CacheNames.MAIN_NEW)

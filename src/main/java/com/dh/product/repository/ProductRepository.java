@@ -46,6 +46,8 @@ public interface ProductRepository extends JpaRepository<Product, Long>, JpaSpec
 
     List<Product> findByStatusOrderByIdDesc(ProductStatus status, Pageable pageable);
 
+    List<Product> findByIdInAndStatus(Collection<Long> ids, ProductStatus status);
+
     /**
      * 대분류마다 하위 카테고리 전체에서 최신 LIVE 상품 {@code perRoot} 건의 id(product.api#160).
      * 카테고리별로 최신 {@code perRoot} 건씩만 인덱스(V30)로 읽은 뒤 대분류 안에서 다시 추린다 -
