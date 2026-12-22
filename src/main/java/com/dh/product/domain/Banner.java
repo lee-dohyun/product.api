@@ -1,5 +1,7 @@
 package com.dh.product.domain;
 
+import java.time.Instant;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -39,8 +41,25 @@ public class Banner {
     
     private Boolean isActive;
 
+    /** 노출 시작 시각. null 이면 제한 없음. */
+    private Instant startsAt;
+
+    /** 노출 종료 시각(이 시각부터 안 보인다). null 이면 제한 없음. */
+    private Instant endsAt;
+
+    /** 생성 요청의 Idempotency-Key. 같은 키로 다시 온 생성 요청이 배너를 하나 더 만들지 않게 한다. */
+    @Column(length = 64, updatable = false)
+    private String idempotencyKey;
+
     @Builder
-    public Banner(String title, String subtitle, String imageUrl, String link, String bgColor, Integer sortOrder, Boolean isActive) {
+    public Banner(String title, String subtitle, String imageUrl, String link, String bgColor, Integer sortOrder,
+            Boolean isActive, Instant startsAt, Instant endsAt, String idempotencyKey) {
+        this.idempotencyKey = idempotencyKey;
+        update(title, subtitle, imageUrl, link, bgColor, sortOrder, isActive, startsAt, endsAt);
+    }
+
+    public final void update(String title, String subtitle, String imageUrl, String link, String bgColor,
+            Integer sortOrder, Boolean isActive, Instant startsAt, Instant endsAt) {
         this.title = title;
         this.subtitle = subtitle;
         this.imageUrl = imageUrl;
@@ -48,5 +67,7 @@ public class Banner {
         this.bgColor = bgColor;
         this.sortOrder = sortOrder;
         this.isActive = isActive;
+        this.startsAt = startsAt;
+        this.endsAt = endsAt;
     }
 }

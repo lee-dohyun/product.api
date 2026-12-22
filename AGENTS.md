@@ -105,10 +105,10 @@ Issue를 조회해 겹치는 작업이 이미 `In Progress`인지 확인하고, 
   (차감·복원) 전부 `@CacheEvict(cacheNames = {"main-best","main-new","main-by-category"}, allEntries =
   true)`를 갖고 있다(인자 기반 키라 개별 eviction은 안 통해서 `allEntries = true`가 필수). 새 쓰기
   경로를 추가하면 이 세 캐시도 같이 evict해야 한다.
-- **`main-banners`는 캐시되지만(신규) 아직 무효화하는 쓰기 경로가 없다.** 이 저장소에 배너 생성/수정/삭제
-  API 자체가 아직 없어서 지금은 활성 버그가 아니지만, 배너 관리자 쓰기 엔드포인트를 처음 추가하는 사람이
-  **반드시 같은 커밋에 `@CacheEvict(cacheNames = "main-banners", allEntries = true)`를 넣어야 한다** —
-  안 그러면 위와 똑같은 결함이 재현된다.
+- **`main-banners`는 `BannerService`(gateway#415)의 생성·수정·삭제가 `allEntries = true`로 비운다.** 트랜잭션은
+  `BannerStore`에 따로 있다 — 커밋 뒤에 비워야 하므로 두 클래스를 합치거나 `BannerService`에
+  `@Transactional`을 붙이지 말 것. 노출 기간(`starts_at`/`ends_at`)의 시작·종료 순간에는 비우는 주체가 없어
+  최대 TTL(10분)만큼 늦는다. 배너 배경색은 `BannerRules.BG_COLORS`에 있는 토큰만 저장된다(V7 사고).
 - `product` 캐시는 `ProductService`의 update/delete/variant 계열이 `#id`/`#productId`로 evict하고,
   재고 쪽은 `InventoryDeductor`가 `CacheManager`로 직접 evict한다(`ProductService`를 참조하면 순환
   의존이라 일부러 이렇게 뒀다).
@@ -118,8 +118,6 @@ Issue를 조회해 겹치는 작업이 이미 `In Progress`인지 확인하고, 
   났다(product.api#33 — 미스에서는 재현 안 되고, store.front가 예외를 삼켜 "그냥 섹션이 없는 것"으로
   보였다). 새 캐시를 추가할 땐 `cacheSpecs(...)`에 그 타입 전용 `Jackson2JsonRedisSerializer<T>`를
   등록할 것 — `MainCacheSerializationTest`가 이름 누락은 잡아 주지만 잘못된 직렬화기 종류는 못 잡는다.
-- **배너는 캐시되지 않는다.** `MainPageService.getBanners()`는 매 요청 DB를 친다(캐싱은 미착수, 이 저장소
-  Issue #9). "배너 캐시" 전제로 코드를 읽지 말 것.
 - 캐시되는 DTO(`ProductResponse`, `ProductSummaryResponse`)에 필드를 추가/개명하면 이전 모양으로
   직렬화된 기존 엔트리가 남아 배포 직후 깨진다 — 캐시 이름을 올리거나 키를 비우는 걸 릴리스에 포함한다.
 

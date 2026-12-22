@@ -1,6 +1,7 @@
 package com.dh.product.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -77,7 +78,7 @@ class MainPageCacheStampedeTest {
     @DisplayName("캐시가 빈 상태에서 동시에 들어온 조회는 DB 를 한 번만 읽는다")
     void 동시_조회는_한_번만_적재한다() throws Exception {
         // 적재가 끝나기 전에 나머지 호출이 모두 도착하도록 조회를 느리게 만든다.
-        when(bannerRepository.findAllByIsActiveTrueOrderBySortOrderAsc()).thenAnswer(invocation -> {
+        when(bannerRepository.findVisible(any())).thenAnswer(invocation -> {
             Thread.sleep(300);
             return List.of();
         });
@@ -100,6 +101,6 @@ class MainPageCacheStampedeTest {
             pool.shutdownNow();
         }
 
-        verify(bannerRepository, times(1)).findAllByIsActiveTrueOrderBySortOrderAsc();
+        verify(bannerRepository, times(1)).findVisible(any());
     }
 }

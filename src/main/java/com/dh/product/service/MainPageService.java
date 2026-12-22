@@ -1,6 +1,7 @@
 package com.dh.product.service;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -156,6 +157,9 @@ public class MainPageService {
 
     /**
      * 메인 페이지 프로모션 배너 목록을 반환합니다.
+     *
+     * <p>노출 기간은 DB 를 읽을 때 판정한다. 관리자의 쓰기는 캐시를 바로 비우지만, 시각이 흘러
+     * 기간이 시작·종료되는 순간에는 비우는 주체가 없어 캐시 TTL(10분)만큼 늦게 반영될 수 있다.
      */
     @Cacheable(cacheNames = CacheNames.MAIN_BANNERS)
     public List<BannerResponse> getBanners() {
@@ -164,7 +168,7 @@ public class MainPageService {
 
     private List<BannerResponse> loadBanners() {
         log.info("[MainPageService/getBanners] 메인 페이지 배너 DB 조회 요청");
-        List<Banner> banners = bannerRepository.findAllByIsActiveTrueOrderBySortOrderAsc();
+        List<Banner> banners = bannerRepository.findVisible(Instant.now());
         return banners.stream()
                 .map(b -> new BannerResponse(
                         b.getId(),

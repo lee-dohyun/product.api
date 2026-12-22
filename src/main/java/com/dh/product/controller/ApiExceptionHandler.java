@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import com.dh.product.service.CategoryHierarchyException;
 import com.dh.product.service.offer.InvalidOfferResolveRequestException;
 import com.dh.product.service.rag.RagUnavailableException;
+import com.dh.product.service.banner.InvalidBannerException;
 import com.dh.product.service.review.InvalidReviewRequestException;
 import com.dh.product.service.review.ReviewIneligibleException;
 import com.dh.product.service.review.ReviewOrderApiUnavailableException;
@@ -121,6 +122,11 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(InvalidReviewRequestException.class)
     public ResponseEntity<String> handleInvalidReviewRequest(InvalidReviewRequestException e) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(e.getMessage());
+    }
+
+    @ExceptionHandler(InvalidBannerException.class)
+    public ResponseEntity<String> handleInvalidBanner(InvalidBannerException e) {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(e.getMessage());
     }
 
