@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
@@ -19,7 +21,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
  * <p>이 테스트가 없던 동안 인터셉터는 "staff realm 토큰이 유효한가"만 보고 통과시켰다.
  * 인가 판정은 틀려도 조용히 통과하는 영역이라 회귀를 눈으로 잡을 수 없다.
  */
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({ MockitoExtension.class, OutputCaptureExtension.class })
 class AdminAuthInterceptorTest {
 
     private static final String BEARER = "Bearer token";
@@ -150,5 +152,18 @@ class AdminAuthInterceptorTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
         assertThat(preHandle(request, response)).isFalse();
         assertThat(response.getStatus()).isEqualTo(403);
+    }
+
+    @Test
+    @DisplayName("통과·거부 로그에는 이메일이 아니라 sub 가 남는다 (gateway#432)")
+    void logsSubInsteadOfEmail(CapturedOutput output) throws Exception {
+        given(verifier.verify("token")).willReturn(
+                new AdminPrincipal("sub-pass", "staff@posselect.com", Set.of("PRODUCT_MANAGER")),
+                new AdminPrincipal("sub-deny", "staff@posselect.com", Set.of("ORDER_MANAGER")));
+
+        assertThat(preHandle(write("/api/products"), new MockHttpServletResponse())).isTrue();
+        assertThat(preHandle(write("/api/products"), new MockHttpServletResponse())).isFalse();
+
+        assertThat(output.getOut()).contains("sub=sub-pass", "sub=sub-deny").doesNotContain("staff@");
     }
 }
