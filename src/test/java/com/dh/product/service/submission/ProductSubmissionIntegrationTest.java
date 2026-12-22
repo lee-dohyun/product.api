@@ -37,6 +37,7 @@ import com.dh.product.repository.CategoryRepository;
 import com.dh.product.repository.ProductRepository;
 import com.dh.product.repository.SellerCategoryPermissionRepository;
 import com.dh.product.repository.SellerRepository;
+import com.dh.product.service.ProductListCondition;
 import com.dh.product.service.ProductService;
 
 /**
@@ -276,13 +277,13 @@ class ProductSubmissionIntegrationTest {
                 .isEqualTo(ProductStatus.LIVE);
 
         // product.api#102 - 승인된 상품은 지정한 카테고리(소분류)와 그 상위(대분류) 목록에 모두 나온다.
-        assertThat(productService.listProductsPage(FRESH_FOOD_CATEGORY_ID, null, false, 0, 20).getContent())
+        assertThat(productService.listProductsPage(ProductListCondition.of(FRESH_FOOD_CATEGORY_ID, null), false, 0, 20).getContent())
                 .extracting(p -> p.id()).contains(productId);
-        assertThat(productService.listProductsPage(9003L, null, false, 0, 20).getContent()).as("식품(대분류)")
+        assertThat(productService.listProductsPage(ProductListCondition.of(9003L, null), false, 0, 20).getContent()).as("식품(대분류)")
                 .extracting(p -> p.id()).contains(productId);
-        assertThat(productService.listProductsPage(9003L, "방울토마토", false, 0, 20).getContent()).as("대분류 + 검색어")
+        assertThat(productService.listProductsPage(ProductListCondition.of(9003L, "방울토마토"), false, 0, 20).getContent()).as("대분류 + 검색어")
                 .extracting(p -> p.id()).contains(productId);
-        assertThat(productService.listProductsPage(9001L, null, false, 0, 20).getContent()).as("다른 대분류(패션의류)에는 없다")
+        assertThat(productService.listProductsPage(ProductListCondition.of(9001L, null), false, 0, 20).getContent()).as("다른 대분류(패션의류)에는 없다")
                 .extracting(p -> p.id()).doesNotContain(productId);
     }
 

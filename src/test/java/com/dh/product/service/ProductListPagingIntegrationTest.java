@@ -76,9 +76,9 @@ class ProductListPagingIntegrationTest {
         }
         Long draft = create("쪽나눔A 초안", "DRAFT");
 
-        Page<ProductSummaryResponse> first = productService.listProductsPage(null, "쪽나눔A", false, 0, 2);
-        Page<ProductSummaryResponse> second = productService.listProductsPage(null, "쪽나눔A", false, 1, 2);
-        Page<ProductSummaryResponse> last = productService.listProductsPage(null, "쪽나눔A", false, 2, 2);
+        Page<ProductSummaryResponse> first = productService.listProductsPage(ProductListCondition.of(null, "쪽나눔A"), false, 0, 2);
+        Page<ProductSummaryResponse> second = productService.listProductsPage(ProductListCondition.of(null, "쪽나눔A"), false, 1, 2);
+        Page<ProductSummaryResponse> last = productService.listProductsPage(ProductListCondition.of(null, "쪽나눔A"), false, 2, 2);
 
         assertThat(first.getTotalElements()).as("DRAFT 는 total 에도 안 잡힌다").isEqualTo(5);
         assertThat(first.getContent()).extracting(ProductSummaryResponse::id)
@@ -87,7 +87,7 @@ class ProductListPagingIntegrationTest {
                 .containsExactly(live.get(2), live.get(1));
         assertThat(last.getContent()).extracting(ProductSummaryResponse::id).containsExactly(live.get(0));
 
-        Page<ProductSummaryResponse> staff = productService.listProductsPage(null, "쪽나눔A", true, 0, 10);
+        Page<ProductSummaryResponse> staff = productService.listProductsPage(ProductListCondition.of(null, "쪽나눔A"), true, 0, 10);
         assertThat(staff.getTotalElements()).isEqualTo(6);
         assertThat(staff.getContent()).extracting(ProductSummaryResponse::id).contains(draft);
     }
@@ -96,7 +96,7 @@ class ProductListPagingIntegrationTest {
     @Test
     void categoryFilterIncludesDescendants() {
         Long id = create("쪽나눔B 상품", "LIVE");
-        Page<ProductSummaryResponse> page = productService.listProductsPage(FOOD_PARENT_CATEGORY_ID, "쪽나눔B", false, 0, 10);
+        Page<ProductSummaryResponse> page = productService.listProductsPage(ProductListCondition.of(FOOD_PARENT_CATEGORY_ID, "쪽나눔B"), false, 0, 10);
 
         assertThat(page.getContent()).extracting(ProductSummaryResponse::id).containsExactly(id);
     }
@@ -106,8 +106,8 @@ class ProductListPagingIntegrationTest {
     void wildcardCharactersInQueryAreLiteral() {
         create("쪽나눔C 상품", "LIVE");
 
-        assertThat(productService.listProductsPage(null, "쪽나눔C%상품", false, 0, 10).getTotalElements()).isZero();
-        assertThat(productService.listProductsPage(null, "쪽나눔c 상품", false, 0, 10).getTotalElements())
+        assertThat(productService.listProductsPage(ProductListCondition.of(null, "쪽나눔C%상품"), false, 0, 10).getTotalElements()).isZero();
+        assertThat(productService.listProductsPage(ProductListCondition.of(null, "쪽나눔c 상품"), false, 0, 10).getTotalElements())
                 .as("대소문자 무시는 기존 목록과 같다").isEqualTo(1);
     }
 
@@ -120,7 +120,7 @@ class ProductListPagingIntegrationTest {
         }
         create("기본쪽나눔 초안", "DRAFT");
 
-        var response = productController.list(null, "기본쪽나눔", null, null, new MockHttpServletRequest());
+        var response = productController.list(null, "기본쪽나눔", null, null, null, false, null, null, new MockHttpServletRequest());
 
         assertThat(response.getStatusCode().value()).isEqualTo(200);
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("22");

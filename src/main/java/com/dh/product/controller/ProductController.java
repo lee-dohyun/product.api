@@ -31,8 +31,10 @@ import com.dh.product.dto.SellerDtos.PublicSellerInfo;
 import com.dh.product.dto.ProductDtos.ProductResponse;
 import com.dh.product.dto.ProductDtos.ProductSummaryResponse;
 import com.dh.product.dto.ProductDtos.ProductUpdateRequest;
+import com.dh.product.service.ProductListCondition;
 import com.dh.product.service.ProductPolicyService;
 import com.dh.product.service.ProductService;
+import com.dh.product.service.ProductSort;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -62,7 +64,10 @@ public class ProductController {
      * 공개 목록은 LIVE 만 준다(product.api#74). 관리자 화면(admin.front)이 staff 토큰을 실어 부르면
      * 임시저장·검수 중·판매중지 상품까지 전부 준다.
      *
-     * <p>최신 등록 순으로 한 쪽만 돌려주고, 조건에 맞는 전체 개수를 {@code X-Total-Count} 헤더에
+     * <p>{@code sort}(latest 기본·price_asc·price_desc·rating_desc), {@code minPrice}·{@code maxPrice}(대표가, 포함),
+     * {@code inStock=true}(재고 있는 상품만)로 좁힌다(gateway#413). {@code q} 는 상품명·브랜드 검색이다. 잘못된 값은 400.
+     *
+     * <p>한 쪽만 돌려주고, 조건에 맞는 전체 개수를 {@code X-Total-Count} 헤더에
      * 싣는다(product.api#107). {@code page}·{@code size} 를 생략하면 기본값({@code page=0, size=20})을
      * 적용해 무파라미터 전량 덤프를 막는다(product.api#141). 응답 본문은 배열이다.
      */
@@ -70,13 +75,32 @@ public class ProductController {
     public ResponseEntity<List<ProductSummaryResponse>> list(
             @RequestParam(required = false) Long categoryId,
             @RequestParam(required = false) String q,
+            @RequestParam(required = false) String sort,
+            @RequestParam(required = false) Long minPrice,
+            @RequestParam(required = false) Long maxPrice,
+            @RequestParam(defaultValue = "false") boolean inStock,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size,
             HttpServletRequest request) {
+        ProductListCondition condition = condition(categoryId, q, sort, minPrice, maxPrice, inStock);
         boolean includeHidden = hiddenProductAccess.canSeeHidden(request);
         PageRequest paging = paging(page, size);
         return withTotalCount(productService.listProductsPage(
-                categoryId, q, includeHidden, paging.getPageNumber(), paging.getPageSize()));
+                condition, includeHidden, paging.getPageNumber(), paging.getPageSize()));
+    }
+
+    /** 모르는 정렬값, 음수 가격, 하한이 상한보다 큰 범위는 400. */
+    private static ProductListCondition condition(Long categoryId, String q, String sort, Long minPrice,
+            Long maxPrice, boolean inStock) {
+        ProductSort productSort = sort == null || sort.isBlank() ? ProductSort.LATEST
+                : ProductSort.fromParam(sort).orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "sort must be one of latest, price_asc, price_desc, rating_desc"));
+        boolean negative = (minPrice != null && minPrice < 0) || (maxPrice != null && maxPrice < 0);
+        if (negative || (minPrice != null && maxPrice != null && minPrice > maxPrice)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "minPrice and maxPrice must be >= 0 and minPrice <= maxPrice");
+        }
+        return new ProductListCondition(categoryId, q, minPrice, maxPrice, inStock, productSort);
     }
 
     /** 생략하면 기본값, 범위를 벗어나면 400. */
