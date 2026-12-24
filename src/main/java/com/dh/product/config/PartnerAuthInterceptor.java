@@ -65,8 +65,8 @@ public class PartnerAuthInterceptor implements HandlerInterceptor {
             return false;
         }
         if (write) {
-            logger.info("partner write: {} {} sellerId={} by {}",
-                    request.getMethod(), request.getRequestURI(), seller.getId(), partner.email());
+            logger.info("partner write: {} {} sellerId={} by sub={}",
+                    request.getMethod(), request.getRequestURI(), seller.getId(), partner.subject());
         }
         request.setAttribute(PRINCIPAL_ATTRIBUTE, partner);
         return true;

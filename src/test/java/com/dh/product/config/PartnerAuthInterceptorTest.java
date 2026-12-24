@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
@@ -17,7 +19,7 @@ import com.dh.product.domain.SellerStatus;
 import com.dh.product.repository.SellerRepository;
 
 /** product.api#75 - 파트너 API 는 GET 까지 인증하고, 비활성 판매자는 쓰기가 막힌다. */
-@ExtendWith(MockitoExtension.class)
+@ExtendWith({ MockitoExtension.class, OutputCaptureExtension.class })
 class PartnerAuthInterceptorTest {
 
     @Mock
@@ -84,5 +86,15 @@ class PartnerAuthInterceptorTest {
         assertThat(PartnerJwtVerifier.parseSellerId(12)).isEqualTo(12L);
         assertThat(PartnerJwtVerifier.parseSellerId("abc")).isNull();
         assertThat(PartnerJwtVerifier.parseSellerId(null)).isNull();
+    }
+
+    /** gateway#432 - 쓰기 로그에는 이메일이 아니라 sub 가 남는다. */
+    @Test
+    void writeLogHasSubInsteadOfEmail(CapturedOutput output) throws Exception {
+        sellerWithStatus(SellerStatus.ACTIVE);
+
+        assertThat(preHandle(withToken("POST"), new MockHttpServletResponse())).isTrue();
+
+        assertThat(output.getOut()).contains("partner write", "by sub=sub").doesNotContain("p@example.com");
     }
 }
