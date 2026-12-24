@@ -41,14 +41,22 @@ public class JwksKeyResolver {
 
     /** 운영용: realm 의 JWKS URI 를 HTTP 로 조회한다. */
     public static JwksKeyResolver forUri(String jwksUri) {
-        HttpClient httpClient = HttpClient.newHttpClient();
+        return forUri(jwksUri, HttpClient.newHttpClient());
+    }
+
+    /** 테스트/커스텀 클라이언트 주입용: HttpClient 를 받아 JWKS URI 를 조회한다. */
+    public static JwksKeyResolver forUri(String jwksUri, HttpClient httpClient) {
         return new JwksKeyResolver(() -> {
             try {
                 HttpRequest request = HttpRequest.newBuilder(URI.create(jwksUri))
                         .timeout(Duration.ofSeconds(3))
                         .GET()
                         .build();
-                return JWKSet.parse(httpClient.send(request, HttpResponse.BodyHandlers.ofString()).body());
+                HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                    throw new IllegalStateException("JWKS HTTP 오류: " + response.statusCode());
+                }
+                return JWKSet.parse(response.body());
             } catch (Exception e) {
                 throw new IllegalStateException("JWKS 조회 실패: " + jwksUri, e);
             }

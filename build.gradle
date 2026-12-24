@@ -37,7 +37,7 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
 	// RestClient.Builder 빈(RAG 임베딩·채팅 클라이언트가 주입받는다)도 Boot 4 에서는 별도 모듈이다.
 	implementation 'org.springframework.boot:spring-boot-starter-restclient'
-	implementation 'com.nimbusds:nimbus-jose-jwt:9.48'
+	implementation 'com.nimbusds:nimbus-jose-jwt:10.11.1'
 	// order.api 호출의 서킷브레이커(gateway#414). 애노테이션은 AOP 가 있어야 동작한다 - 빠지면 오류 없이 회로만 사라진다.
 	implementation 'org.springframework.boot:spring-boot-starter-aspectj'
 	implementation 'io.github.resilience4j:resilience4j-spring-boot4:2.4.0'
