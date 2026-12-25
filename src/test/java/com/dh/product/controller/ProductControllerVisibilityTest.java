@@ -53,7 +53,7 @@ class ProductControllerVisibilityTest {
 
     private static ProductResponse response(String status) {
         return new ProductResponse(7L, null, "p", null, null, 0, List.of(), List.of(), List.of(),
-                null, null, null, null, 0, null, false, null, 1L, "포스셀렉트", status);
+                null, null, null, null, 0, null, false, null, 1L, "포스셀렉트", status, false);
     }
 
     @Test
@@ -99,7 +99,7 @@ class ProductControllerVisibilityTest {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader("Authorization", "Bearer token");
 
-        var response = controller.list(null, null, null, null, null, false, null, null, request);
+        var response = controller.list(null, null, null, null, null, false, false, null, null, request);
 
         verify(productService).listProductsPage(ProductListCondition.of(null, null), true, 0, ProductController.DEFAULT_PAGE_SIZE);
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("3");
@@ -110,11 +110,24 @@ class ProductControllerVisibilityTest {
         given(productService.listProductsPage(ProductListCondition.of(null, null), false, 0, ProductController.DEFAULT_PAGE_SIZE))
                 .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, ProductController.DEFAULT_PAGE_SIZE), 129));
 
-        var response = controller.list(null, null, null, null, null, false, null, null, new MockHttpServletRequest());
+        var response = controller.list(null, null, null, null, null, false, false, null, null, new MockHttpServletRequest());
 
         verify(productService).listProductsPage(ProductListCondition.of(null, null), false, 0, ProductController.DEFAULT_PAGE_SIZE);
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("129");
         assertThat(response.getBody()).isEmpty();
+    }
+
+    @Test
+    void excludeDemoParameterPassesThroughToService() {
+        ProductListCondition expected = new ProductListCondition(
+                null, null, null, null, false, com.dh.product.service.ProductSort.LATEST, true);
+        given(productService.listProductsPage(expected, false, 0, ProductController.DEFAULT_PAGE_SIZE))
+                .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, ProductController.DEFAULT_PAGE_SIZE), 0));
+
+        var response = controller.list(null, null, null, null, null, false, true, null, null, new MockHttpServletRequest());
+
+        verify(productService).listProductsPage(expected, false, 0, ProductController.DEFAULT_PAGE_SIZE);
+        assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("0");
     }
 
     /** product.api#107, #141 - page/size 를 주면 그 쪽만, 생략하면 기본값(0, 20)으로 주고 전체 개수는 헤더로. */
@@ -123,7 +136,7 @@ class ProductControllerVisibilityTest {
         given(productService.listProductsPage(ProductListCondition.of(null, null), false, 1, 20))
                 .willReturn(new PageImpl<>(List.of(), PageRequest.of(1, 20), 45));
 
-        var response = controller.list(null, null, null, null, null, false, 1, null, new MockHttpServletRequest());
+        var response = controller.list(null, null, null, null, null, false, false, 1, null, new MockHttpServletRequest());
 
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("45");
         assertThat(response.getBody()).isEmpty();
@@ -134,7 +147,7 @@ class ProductControllerVisibilityTest {
         given(productService.listProductsPage(ProductListCondition.of(null, null), false, 0, ProductController.MAX_PAGE_SIZE))
                 .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, ProductController.MAX_PAGE_SIZE), 129));
 
-        var response = controller.list(null, null, null, null, null, false, 0, ProductController.MAX_PAGE_SIZE, new MockHttpServletRequest());
+        var response = controller.list(null, null, null, null, null, false, false, 0, ProductController.MAX_PAGE_SIZE, new MockHttpServletRequest());
 
         verify(productService).listProductsPage(ProductListCondition.of(null, null), false, 0, ProductController.MAX_PAGE_SIZE);
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("129");
@@ -143,7 +156,7 @@ class ProductControllerVisibilityTest {
     @Test
     void pagedListRejectsOutOfRange() {
         for (Integer[] bad : new Integer[][] { { -1, 20 }, { 0, 0 }, { 0, 101 }, { -1, null }, { null, 0 }, { null, 101 } }) {
-            assertThatThrownBy(() -> controller.list(null, null, null, null, null, false, bad[0], bad[1], new MockHttpServletRequest()))
+            assertThatThrownBy(() -> controller.list(null, null, null, null, null, false, false, bad[0], bad[1], new MockHttpServletRequest()))
                     .isInstanceOfSatisfying(ResponseStatusException.class,
                             e -> assertThat(e.getStatusCode().value()).isEqualTo(400));
         }

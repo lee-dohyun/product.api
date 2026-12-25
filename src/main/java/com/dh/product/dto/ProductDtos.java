@@ -64,7 +64,8 @@ public class ProductDtos {
             String brand,
             Long sellerId,
             String sellerName,
-            String status) implements Serializable {
+            String status,
+            boolean isDemo) implements Serializable {
     }
 
     /**

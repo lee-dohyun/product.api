@@ -20,7 +20,8 @@ public class CartDtos {
             String name,
             BigDecimal price,
             Integer quantity,
-            String thumbnailUrl) {
+            String thumbnailUrl,
+            boolean isDemo) {
     }
 
     /**

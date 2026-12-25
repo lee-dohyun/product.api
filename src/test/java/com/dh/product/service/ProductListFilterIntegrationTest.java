@@ -182,6 +182,34 @@ class ProductListFilterIntegrationTest {
                 .andExpect(jsonPath("$[0].id").value(offerPriced));
     }
 
+    /** gateway#447 - excludeDemo=true 는 데모 상품을 빼고 X-Total-Count 도 그 기준으로 센다. 새 상품 기본값은 false. */
+    @Test
+    void excludeDemoFiltersOutDemoProductsAndExposesIsDemoOnDetail() throws Exception {
+        jdbc.update("UPDATE products SET is_demo = TRUE WHERE id = ?", soldOut);
+        // 테스트에서 이미 만든 상품들의 기본 is_demo 는 false 여야 한다.
+        Boolean createdIsDemo = jdbc.queryForObject("SELECT is_demo FROM products WHERE id = ?", Boolean.class, offerPriced);
+        assertThat(createdIsDemo).isFalse();
+
+        // 기본값(excludeDemo=false): 4건 모두 포함
+        mockMvc.perform(get("/api/products").param("q", TAG))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "4"));
+
+        // excludeDemo=true: 데모 상품(soldOut) 제외 → 3건
+        mockMvc.perform(get("/api/products").param("q", TAG).param("excludeDemo", "true"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "3"))
+                .andExpect(jsonPath("$[*].id").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(soldOut.intValue()))));
+
+        // 상세 응답: 데모는 isDemo=true, 새 상품은 isDemo=false
+        mockMvc.perform(get("/api/products/{id}", soldOut))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isDemo").value(true));
+        mockMvc.perform(get("/api/products/{id}", offerPriced))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.isDemo").value(false));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = { "sort=cheapest", "sort=PRICE_ASC", "minPrice=-1", "maxPrice=-1", "minPrice=abc",
             "minPrice=2000&maxPrice=1000", "inStock=maybe", "size=101" })

@@ -213,6 +213,37 @@ class CartServiceTest {
         assertThat(response.shippingFee()).isEqualByComparingTo(BigDecimal.valueOf(3000));
     }
 
+    /** gateway#447 - 장바구니 항목에 상품의 isDemo 여부를 그대로 싣는다. */
+    @Test
+    void getCart_ReportsIsDemoFlagForDemoAndRealItems() {
+        given(valueOperations.get("cart:user1")).willReturn("{\"1\":1, \"2\":1}");
+
+        Product demoProduct = new Product();
+        demoProduct.setName("데모 상품");
+        demoProduct.setStatus(ProductStatus.LIVE);
+        demoProduct.setSeller(seller());
+        demoProduct.setDemo(true);
+        org.springframework.test.util.ReflectionTestUtils.setField(demoProduct, "id", 100L);
+        ProductVariant demoVariant = new ProductVariant(demoProduct, "Opt1", BigDecimal.valueOf(1000));
+        org.springframework.test.util.ReflectionTestUtils.setField(demoVariant, "id", 1L);
+
+        Product realProduct = new Product();
+        realProduct.setName("실상품");
+        realProduct.setStatus(ProductStatus.LIVE);
+        realProduct.setSeller(seller());
+        org.springframework.test.util.ReflectionTestUtils.setField(realProduct, "id", 101L);
+        ProductVariant realVariant = new ProductVariant(realProduct, "Opt2", BigDecimal.valueOf(2000));
+        org.springframework.test.util.ReflectionTestUtils.setField(realVariant, "id", 2L);
+
+        given(productVariantRepository.findAllById(Set.of(1L, 2L))).willReturn(List.of(demoVariant, realVariant));
+
+        CartResponse response = cartService.getCart("user1");
+
+        assertThat(response.items()).hasSize(2);
+        assertThat(response.items().get(0).isDemo()).isTrue();
+        assertThat(response.items().get(1).isDemo()).isFalse();
+    }
+
     private static Seller seller() {
         Seller seller = new Seller();
         org.springframework.test.util.ReflectionTestUtils.setField(seller, "id", 1L);

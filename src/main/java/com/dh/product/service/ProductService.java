@@ -134,6 +134,7 @@ public class ProductService {
     public Page<ProductSummaryResponse> listProductsPage(ProductListCondition condition, boolean includeHidden,
             int page, int size) {
         Specification<Product> spec = matching(condition.categoryId(), includeHidden ? null : ProductStatus.LIVE)
+                .and(condition.excludeDemo() ? excludeDemo() : Specification.unrestricted())
                 .and(textContains(condition.q(), "name", "brand"))
                 .and(priceBetween(condition.minPrice(), condition.maxPrice()))
                 .and(condition.inStock() ? hasStock() : Specification.unrestricted())
@@ -156,6 +157,11 @@ public class ProductService {
             }
             return predicate;
         };
+    }
+
+    /** 데모 시드 상품(is_demo = true)을 제외한다(gateway#447). */
+    private static Specification<Product> excludeDemo() {
+        return (root, query, cb) -> cb.isFalse(root.get("demo"));
     }
 
     /**
@@ -678,7 +684,8 @@ public class ProductService {
                 product.getBrand(),
                 product.getSeller().getId(),
                 product.getSeller().getName(),
-                product.getStatus().name());
+                product.getStatus().name(),
+                product.isDemo());
     }
 
     /** sellerId 가 null 이면 자사 판매자로 본다. 존재하지 않는 id 면 조용히 넘기지 않고 실패시킨다. */

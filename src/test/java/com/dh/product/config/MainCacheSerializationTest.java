@@ -87,11 +87,36 @@ class MainCacheSerializationTest {
                 "포스베이직 오버핏 반팔 티셔츠", "설명",
                 new BigDecimal("22100.00"), 40, List.of(), List.of(), List.of(), now, now,
                 new BigDecimal("29900.00"), new BigDecimal("4.5"), 128, "최적 배송", true, "포스베이직",
-                1L, "포스셀렉트", "LIVE");
+                1L, "포스셀렉트", "LIVE", true);
 
-        ProductResponse restored = roundTrip(RedisConfig.productSerializer(mapper), original);
+        RedisSerializer<Object> serializer = RedisConfig.productSerializer(mapper);
+        byte[] bytes = serializer.serialize(original);
+        String json = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(json).contains("\"isDemo\":true");
+
+        ProductResponse restored = (ProductResponse) serializer.deserialize(bytes);
 
         assertThat(restored).isEqualTo(original);
+    }
+
+    /** 배포 직후 옛 Redis 캐시 엔트리(isDemo 필드 없음)가 남아 있어도 예외 없이 false 로 역직렬화된다(gateway#447). */
+    @Test
+    void 상품상세_캐시에_isDemo가_없는_옛_JSON도_false로_역직렬화된다() {
+        String legacyJson = """
+                {"id":9001,"category":{"id":9101,"name":"상의","parentId":9001,"sortOrder":1},
+                 "name":"포스베이직 오버핏 반팔 티셔츠","description":"설명",
+                 "price":22100.00,"stockQuantity":40,"images":[],"options":[],"variants":[],
+                 "createdAt":[2026,8,21,21,0],"updatedAt":[2026,8,21,21,0],
+                 "listPrice":29900.00,"ratingAvg":4.5,"reviewCount":128,
+                 "shippingBadge":"최적 배송","freeShipping":true,"brand":"포스베이직",
+                 "sellerId":1,"sellerName":"포스셀렉트","status":"LIVE"}
+                """;
+
+        ProductResponse restored = (ProductResponse) RedisConfig.productSerializer(mapper)
+                .deserialize(legacyJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        assertThat(restored.id()).isEqualTo(9001L);
+        assertThat(restored.isDemo()).isFalse();
     }
 
     /** 배너 캐시는 List<BannerResponse> 를 담는다 (product.api#37). */

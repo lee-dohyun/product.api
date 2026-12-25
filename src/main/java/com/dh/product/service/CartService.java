@@ -240,7 +240,8 @@ public class CartService {
                     product.getName(),
                     variant.getPrice(),
                     quantity,
-                    product.getImages().isEmpty() ? null : product.getImages().get(0).getImageUrl()));
+                    product.getImages().isEmpty() ? null : product.getImages().get(0).getImageUrl(),
+                    product.isDemo()));
             BigDecimal amount = variant.getPrice().multiply(BigDecimal.valueOf(quantity));
             total = total.add(amount);
             shippingLines.add(new ShippingFeeCalculator.Line(
