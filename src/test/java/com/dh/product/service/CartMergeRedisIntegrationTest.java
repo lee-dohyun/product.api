@@ -37,7 +37,9 @@ import com.dh.product.domain.Product;
 import com.dh.product.domain.ProductStatus;
 import com.dh.product.domain.ProductVariant;
 import com.dh.product.domain.Seller;
+import com.dh.product.repository.InventoryRepository;
 import com.dh.product.repository.ProductVariantRepository;
+import com.dh.product.service.offer.OfferService;
 
 /**
  * 비로그인 장바구니 -> 계정 장바구니 병합(product.api#143)을 진짜 Redis 에서 검증한다.
@@ -57,6 +59,8 @@ class CartMergeRedisIntegrationTest {
 
     private final ProductVariantRepository variants = mock(ProductVariantRepository.class);
     private final PurchaseRules purchaseRules = mock(PurchaseRules.class);
+    private final InventoryRepository inventoryRepository = mock(InventoryRepository.class);
+    private final OfferService offerService = mock(OfferService.class);
     private CartService cartService;
 
     private final ProductVariant shirtRed = variant(1L, 10L, ProductStatus.LIVE);
@@ -87,7 +91,7 @@ class CartMergeRedisIntegrationTest {
             Collection<Long> ids = inv.getArgument(0);
             return ids.stream().map(byId::get).filter(v -> v != null).toList();
         });
-        cartService = new CartService(redis, variants, purchaseRules);
+        cartService = new CartService(redis, variants, purchaseRules, inventoryRepository, offerService);
     }
 
     @Test

@@ -1,11 +1,15 @@
 package com.dh.product.service.review;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
 
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 
 import com.dh.product.config.AdminPrincipal;
@@ -20,6 +24,7 @@ import com.dh.product.dto.ReviewDtos.ReportReviewResponse;
 import com.dh.product.dto.ReviewDtos.ReviewResponse;
 import com.dh.product.repository.ProductRepository;
 import com.dh.product.repository.ProductReviewRepository;
+import com.dh.product.repository.ProductReviewRepository.RatingCountRow;
 import com.dh.product.service.review.OrderReviewClient.EligibilityCheck;
 import com.dh.product.service.review.OrderReviewClient.EligibleOrderItem;
 
@@ -54,11 +59,44 @@ public class ReviewService {
     }
 
     public ProductReviewPageResponse getProductReviews(Long productId, Pageable pageable) {
+        return getProductReviews(productId, pageable, null, null);
+    }
+
+    /**
+     * 상품별 VISIBLE 리뷰를 정렬({@code latest}, {@code rating_desc}, {@code rating_asc}) 및 별점(1~5)으로
+     * 조회하고, 필터와 무관한 전체 별점 분포({@code ratingCounts})를 함께 돌려준다(product.api#177).
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
+    public ProductReviewPageResponse getProductReviews(
+            Long productId, Pageable pageable, String sortParam, Integer ratingFilter) {
+        if (ratingFilter != null && (ratingFilter < 1 || ratingFilter > 5)) {
+            throw new InvalidReviewRequestException("별점 필터는 1에서 5 사이의 정수여야 합니다.");
+        }
+        Sort resolvedSort = resolveSort(sortParam);
+        PageRequest sortedPage = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), resolvedSort);
+
         Product product = productRepository.findById(productId)
                 .orElseThrow(() -> new NoSuchElementException("상품을 찾을 수 없습니다: " + productId));
 
-        Page<ProductReview> page = reviewRepository.findByProductIdAndStatusOrderByCreatedAtDesc(
-                productId, ReviewStatus.VISIBLE, pageable);
+        Page<ProductReview> page = ratingFilter != null
+                ? reviewRepository.findByProductIdAndStatusAndRating(
+                        productId, ReviewStatus.VISIBLE, ratingFilter.shortValue(), sortedPage)
+                : reviewRepository.findByProductIdAndStatus(productId, ReviewStatus.VISIBLE, sortedPage);
+
+        Map<Integer, Long> ratingCounts = new LinkedHashMap<>();
+        for (int star = 1; star <= 5; star++) {
+            ratingCounts.put(star, 0L);
+        }
+        for (RatingCountRow row : reviewRepository.countVisibleByRating(productId)) {
+            int star = row.getRating();
+            if (star >= 1 && star <= 5) {
+                ratingCounts.put(star, row.getCnt());
+            }
+        }
+
         List<ReviewResponse> items = page.getContent().stream()
                 .map(ReviewResponse::from)
                 .toList();
@@ -69,7 +107,22 @@ public class ReviewService {
                 page.getTotalElements(),
                 page.getNumber(),
                 page.getSize(),
-                items);
+                items,
+                ratingCounts);
+    }
+
+    private static Sort resolveSort(String sortParam) {
+        if (sortParam == null || sortParam.isBlank() || "latest".equals(sortParam)) {
+            return Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.DESC, "id"));
+        }
+        return switch (sortParam) {
+            case "rating_desc" -> Sort.by(Sort.Direction.DESC, "rating")
+                    .and(Sort.by(Sort.Direction.DESC, "createdAt"));
+            case "rating_asc" -> Sort.by(Sort.Direction.ASC, "rating")
+                    .and(Sort.by(Sort.Direction.DESC, "createdAt"));
+            default -> throw new InvalidReviewRequestException(
+                    "sort must be one of latest, rating_desc, rating_asc");
+        };
     }
 
     public List<EligibleReviewItemResponse> getEligibleOrderItems(String userId, Long productId) {
@@ -125,7 +178,8 @@ public class ReviewService {
             throw new ReviewIneligibleException(reason, "배송 완료된 본인 구매 상품만 리뷰를 작성할 수 있습니다.");
         }
 
-        String displayName = resolveDisplayName(req.authorDisplayName(), headerDisplayName);
+        // 클라이언트가 보낸 authorDisplayName 은 "관리자"/"공식판매자" 사칭에 악용될 수 있으므로 무시한다(product.api#177).
+        String displayName = resolveDisplayName(headerDisplayName);
 
         // 2단계: 짧은 DB 트랜잭션 안에서 저장 + 상품 평점 집계 + 캐시 무효화
         ProductReview saved = reviewStore.createAndRecalculate(
@@ -197,11 +251,9 @@ public class ReviewService {
         return AdminReviewResponse.from(updated);
     }
 
-    private static String resolveDisplayName(String bodyName, String headerName) {
-        String candidate = bodyName != null && !bodyName.isBlank() ? bodyName.trim() : null;
-        if (candidate == null && headerName != null && !headerName.isBlank()) {
-            candidate = headerName.trim();
-        }
+    /** 게이트웨이가 검증한 {@code X-User-Name} 헤더만 신뢰해 표시명을 정한다(product.api#177). */
+    private static String resolveDisplayName(String headerName) {
+        String candidate = headerName != null && !headerName.isBlank() ? headerName.trim() : null;
         if (candidate == null) {
             return "구매고객";
         }

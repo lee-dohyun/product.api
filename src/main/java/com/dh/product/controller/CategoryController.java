@@ -16,11 +16,15 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.dh.product.audit.AdminAuditLogger;
+import com.dh.product.config.AdminAuthInterceptor;
+import com.dh.product.config.AdminPrincipal;
 import com.dh.product.dto.ProductDtos.CategoryCreateRequest;
 import com.dh.product.dto.ProductDtos.CategoryResponse;
 import com.dh.product.dto.ProductDtos.CategoryUpdateRequest;
 import com.dh.product.service.CategoryService;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 
 /**
@@ -35,10 +39,14 @@ import jakarta.validation.Valid;
 @RequestMapping("/api/categories")
 public class CategoryController {
 
-    private final CategoryService categoryService;
+    private static final String AUDIT_TARGET = "CATEGORY";
 
-    public CategoryController(CategoryService categoryService) {
+    private final CategoryService categoryService;
+    private final AdminAuditLogger adminAuditLogger;
+
+    public CategoryController(CategoryService categoryService, AdminAuditLogger adminAuditLogger) {
         this.categoryService = categoryService;
+        this.adminAuditLogger = adminAuditLogger;
     }
 
     // posselect-shell Header 위젯이 브라우저에서 직접 호출한다 — 카테고리는 자주 안 바뀌므로
@@ -56,27 +64,59 @@ public class CategoryController {
                 .body(categoryService.list(channelId));
     }
 
+    /**
+     * 카테고리를 생성하고 관리자 감사 로그를 남긴다(product.api#177).
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
     @PostMapping
     public ResponseEntity<CategoryResponse> create(
             @RequestHeader(value = "X-Channel", defaultValue = "1") Long channelId,
-            @Valid @RequestBody CategoryCreateRequest request) {
-        return ResponseEntity.status(HttpStatus.CREATED).body(categoryService.create(channelId, request));
+            @Valid @RequestBody CategoryCreateRequest request,
+            HttpServletRequest httpRequest) {
+        CategoryResponse created = categoryService.create(channelId, request);
+        audit(httpRequest, "CATEGORY_CREATE", created.id(),
+                "channelId=" + channelId + ", name=" + created.name() + ", parentId=" + created.parentId());
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
     /**
      * 이름/상위/노출순서를 한 번에 교체한다(부분 수정 아님 - {@code CategoryUpdateRequest} 주석 참고).
      * 채널은 경로의 카테고리가 이미 갖고 있으므로 헤더로 받지 않는다.
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
      */
     @PutMapping("/{id}")
     public ResponseEntity<CategoryResponse> update(
             @PathVariable Long id,
-            @Valid @RequestBody CategoryUpdateRequest request) {
-        return ResponseEntity.ok(categoryService.update(id, request));
+            @Valid @RequestBody CategoryUpdateRequest request,
+            HttpServletRequest httpRequest) {
+        CategoryResponse updated = categoryService.update(id, request);
+        audit(httpRequest, "CATEGORY_UPDATE", id,
+                "name=" + updated.name() + ", parentId=" + updated.parentId() + ", sortOrder=" + updated.sortOrder());
+        return ResponseEntity.ok(updated);
     }
 
+    /**
+     * 카테고리를 삭제하고 관리자 감사 로그를 남긴다(product.api#177).
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@PathVariable Long id) {
+    public ResponseEntity<Void> delete(@PathVariable Long id, HttpServletRequest httpRequest) {
         categoryService.delete(id);
+        audit(httpRequest, "CATEGORY_DELETE", id, "deleted");
         return ResponseEntity.noContent().build();
+    }
+
+    private void audit(HttpServletRequest request, String action, Long id, String summary) {
+        AdminPrincipal admin = (AdminPrincipal) request.getAttribute(AdminAuthInterceptor.PRINCIPAL_ATTRIBUTE);
+        adminAuditLogger.record(admin, action, AUDIT_TARGET, String.valueOf(id), summary);
     }
 }

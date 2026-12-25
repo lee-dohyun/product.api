@@ -110,9 +110,21 @@ class ProductListFilterIntegrationTest {
     }
 
     private Long create(String name, String price, int stock, String rating, String brand) {
-        return productService.createProduct(new ProductCreateRequest(
+        return create(name, price, stock, rating, 0, null, false, brand, "LIVE");
+    }
+
+    private Long create(String name, String price, int stock, String rating, int reviewCount,
+            String listPrice, boolean freeShipping, String brand, String status) {
+        Long id = productService.createProduct(new ProductCreateRequest(
                 CATEGORY_ID, TAG + " " + name, null, new BigDecimal(price), stock, List.of(),
-                null, rating != null ? new BigDecimal(rating) : null, null, null, false, brand, null, "LIVE")).id();
+                listPrice != null ? new BigDecimal(listPrice) : null, null, null, null, freeShipping, brand, null,
+                status)).id();
+        // createProduct 는 서버 소유 집계값(ratingAvg/reviewCount)을 무시하므로 테스트 데이터는 DB 에 직접 심는다.
+        if (rating != null || reviewCount > 0) {
+            jdbc.update("UPDATE products SET rating_avg = ?, review_count = ? WHERE id = ?",
+                    rating != null ? new BigDecimal(rating) : null, reviewCount, id);
+        }
+        return id;
     }
 
     private Long variantOf(Long productId) {
@@ -184,9 +196,78 @@ class ProductListFilterIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = { "sort=cheapest", "sort=PRICE_ASC", "minPrice=-1", "maxPrice=-1", "minPrice=abc",
-            "minPrice=2000&maxPrice=1000", "inStock=maybe", "size=101" })
+            "minPrice=2000&maxPrice=1000", "inStock=maybe", "size=101", "minRating=-0.1", "minRating=5.1" })
     void invalidParametersAreRejected(String query) throws Exception {
         mockMvc.perform(get("/api/products?" + query)).andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void multiKeywordAndSearchMatchesEveryTokenAcrossNameAndBrand() throws Exception {
+        mockMvc.perform(get("/api/products").param("q", TAG + " 코어랩스"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "1"))
+                .andExpect(jsonPath("$[0].id").value(offerPriced));
+
+        mockMvc.perform(get("/api/products").param("q", TAG + " 없는단어"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "0"));
+    }
+
+    @Test
+    void sortsByReviewCountAndDiscountRatioAndFiltersByFreeShippingMinRatingBrand() throws Exception {
+        Long lowDiscount = create("소폭할인", "8000", 2, "4.5", 5, "10000", true, "코어랩스", "LIVE"); // 20%
+        Long highDiscount = create("대폭할인", "5000", 2, "4.5", 20, "10000", false, "무드하우스", "LIVE"); // 50%
+        Long noDiscount = create("정가판매", "9000", 2, "3.0", 2, "9000", true, "코어랩스", "LIVE"); // 0%
+
+        // discount_desc: 50% -> 20% -> discount null/0 last
+        mockMvc.perform(get("/api/products").param("q", TAG).param("sort", "discount_desc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(highDiscount))
+                .andExpect(jsonPath("$[1].id").value(lowDiscount));
+
+        // review_count_desc: 20 -> 5 -> 2
+        mockMvc.perform(get("/api/products").param("q", TAG).param("sort", "review_count_desc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(highDiscount))
+                .andExpect(jsonPath("$[1].id").value(lowDiscount))
+                .andExpect(jsonPath("$[2].id").value(noDiscount));
+
+        // rating_desc primary rating (4.9 expensive first), secondary reviewCount DESC (4.5/20 before 4.5/5)
+        mockMvc.perform(get("/api/products").param("q", TAG).param("minRating", "4.5").param("maxPrice", "8000")
+                        .param("sort", "rating_desc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].id").value(expensive))
+                .andExpect(jsonPath("$[1].id").value(highDiscount))
+                .andExpect(jsonPath("$[2].id").value(lowDiscount));
+
+        // freeShipping=true & brand filter
+        mockMvc.perform(get("/api/products").param("q", TAG).param("freeShipping", "true").param("brand", "코어랩스"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "2"))
+                .andExpect(jsonPath("$[0].id").value(noDiscount))
+                .andExpect(jsonPath("$[1].id").value(lowDiscount));
+    }
+
+    @Test
+    void relatedAndBatchSummariesEndpointsWorkAndHideNonLive() throws Exception {
+        Long draft = create("비공개", "1000", 1, null, 0, null, false, null, "DRAFT");
+
+        // /summaries route does NOT collide with /{id}, preserves order, dedupes, excludes DRAFT
+        mockMvc.perform(get("/api/products/summaries")
+                        .param("ids", draft + "," + expensive + "," + offerPriced + "," + expensive))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value(expensive))
+                .andExpect(jsonPath("$[1].id").value(offerPriced));
+
+        // /related returns same-category LIVE excluding self, 404 on DRAFT
+        mockMvc.perform(get("/api/products/{id}/related", draft))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(get("/api/products/{id}/related", offerPriced).param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").isNumber());
     }
 
     /** 한글 검색어가 V31 인덱스로 좁혀지는가. 상품이 적으면 순차 스캔이 더 싸므로 그 선택지만 끄고 본다. */

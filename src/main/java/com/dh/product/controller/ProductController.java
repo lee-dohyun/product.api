@@ -1,7 +1,9 @@
 package com.dh.product.controller;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.Objects;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -46,6 +48,8 @@ public class ProductController {
     static final String TOTAL_COUNT_HEADER = "X-Total-Count";
     static final int DEFAULT_PAGE_SIZE = 20;
     static final int MAX_PAGE_SIZE = 100;
+    static final int MAX_RELATED_SIZE = 20;
+    static final int MAX_BATCH_SUMMARIES = 50;
 
     private final ProductService productService;
     private final HiddenProductAccess hiddenProductAccess;
@@ -79,28 +83,38 @@ public class ProductController {
             @RequestParam(required = false) Long minPrice,
             @RequestParam(required = false) Long maxPrice,
             @RequestParam(defaultValue = "false") boolean inStock,
+            @RequestParam(required = false) Boolean freeShipping,
+            @RequestParam(required = false) BigDecimal minRating,
+            @RequestParam(required = false) String brand,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size,
             HttpServletRequest request) {
-        ProductListCondition condition = condition(categoryId, q, sort, minPrice, maxPrice, inStock);
+        ProductListCondition condition = condition(
+                categoryId, q, sort, minPrice, maxPrice, inStock, freeShipping, minRating, brand);
         boolean includeHidden = hiddenProductAccess.canSeeHidden(request);
         PageRequest paging = paging(page, size);
         return withTotalCount(productService.listProductsPage(
                 condition, includeHidden, paging.getPageNumber(), paging.getPageSize()));
     }
 
-    /** 모르는 정렬값, 음수 가격, 하한이 상한보다 큰 범위는 400. */
+    /** 모르는 정렬값, 음수 가격, 하한이 상한보다 큰 범위, 0~5 밖 최소 평점은 400. */
     private static ProductListCondition condition(Long categoryId, String q, String sort, Long minPrice,
-            Long maxPrice, boolean inStock) {
+            Long maxPrice, boolean inStock, Boolean freeShipping, BigDecimal minRating, String brand) {
         ProductSort productSort = sort == null || sort.isBlank() ? ProductSort.LATEST
                 : ProductSort.fromParam(sort).orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "sort must be one of latest, price_asc, price_desc, rating_desc"));
+                        "sort must be one of latest, price_asc, price_desc, rating_desc, review_count_desc, discount_desc"));
         boolean negative = (minPrice != null && minPrice < 0) || (maxPrice != null && maxPrice < 0);
         if (negative || (minPrice != null && maxPrice != null && minPrice > maxPrice)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "minPrice and maxPrice must be >= 0 and minPrice <= maxPrice");
         }
-        return new ProductListCondition(categoryId, q, minPrice, maxPrice, inStock, productSort);
+        if (minRating != null
+                && (minRating.compareTo(BigDecimal.ZERO) < 0 || minRating.compareTo(BigDecimal.valueOf(5)) > 0)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "minRating must be between 0 and 5");
+        }
+        String normalizedBrand = brand != null && !brand.isBlank() ? brand.trim() : null;
+        return new ProductListCondition(
+                categoryId, q, minPrice, maxPrice, inStock, productSort, freeShipping, minRating, normalizedBrand);
     }
 
     /** 생략하면 기본값, 범위를 벗어나면 400. */
@@ -144,6 +158,27 @@ public class ProductController {
     }
 
     /**
+     * 여러 상품을 입력 순서 그대로(중복 제거, LIVE 한정) 배치 요약 조회한다(product.api#177).
+     * 최근 본 상품·찜·추천 카드 묶음 조회에서 N 번 단건 호출을 대체한다. 최대 50개 ID.
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
+    @GetMapping("/summaries")
+    public List<ProductSummaryResponse> summaries(@RequestParam(required = false) List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        List<Long> deduped = ids.stream().filter(Objects::nonNull).distinct().toList();
+        if (deduped.size() > MAX_BATCH_SUMMARIES) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "ids must contain at most " + MAX_BATCH_SUMMARIES + " unique items");
+        }
+        return productService.getSummariesByIds(deduped);
+    }
+
+    /**
      * 캐시(product:{id})에는 상태와 무관하게 들어가고 노출 판정은 캐시 뒤에서 한다 - 캐시 키를
      * 호출자별로 나누지 않기 위해서다.
      */
@@ -152,6 +187,26 @@ public class ProductController {
         ProductResponse product = productService.getProduct(id);
         hiddenProductAccess.requireVisible(id, product.status(), request);
         return product;
+    }
+
+    /**
+     * 같은 카테고리의 연관 LIVE 상품 목록을 결정적 순서로 반환한다(product.api#177).
+     * 기준 상품이 존재하지 않거나 비공개면 비직원에게 404 를 반환한다.
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
+    @GetMapping("/{id}/related")
+    public List<ProductSummaryResponse> related(
+            @PathVariable Long id,
+            @RequestParam(defaultValue = "8") int size,
+            HttpServletRequest request) {
+        ProductResponse base = productService.getProduct(id);
+        hiddenProductAccess.requireVisible(id, base.status(), request);
+        int safeSize = Math.max(1, Math.min(size, MAX_RELATED_SIZE));
+        Long categoryId = base.category() != null ? base.category().id() : null;
+        return productService.getRelatedProducts(id, categoryId, safeSize);
     }
 
     /**

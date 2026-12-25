@@ -9,8 +9,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import java.math.BigDecimal;
 import java.util.List;
 
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.junit.jupiter.api.DisplayName;
@@ -22,8 +24,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
-import com.dh.product.domain.Product;
-import com.dh.product.domain.WishlistItem;
+import com.dh.product.dto.WishlistResponse;
 import com.dh.product.service.WishlistService;
 
 // Boot 4 부터 @WebMvcTest 가 캐시 자동 설정을 끌어오지 않는다 - Application 의 @EnableCaching 이
@@ -67,14 +68,12 @@ class WishlistControllerTest {
     @DisplayName("찜 목록 조회 API")
     void getWishlists() throws Exception {
         String userId = "user-1";
-        Product product = new Product();
-        product.setName("Product A");
-        org.springframework.test.util.ReflectionTestUtils.setField(product, "id", 100L);
-        WishlistItem item = new WishlistItem(userId, product);
-        org.springframework.test.util.ReflectionTestUtils.setField(item, "id", 1L);
+        WishlistResponse resp = new WishlistResponse(
+                1L, 100L, "Product A", BigDecimal.valueOf(15000), BigDecimal.valueOf(20000),
+                "https://image.posselect.com/a.png", 5, true);
 
-        given(wishlistService.getWishlists(eq(userId), any(Pageable.class)))
-            .willReturn(new PageImpl<>(List.of(item)));
+        given(wishlistService.getWishlistResponses(eq(userId), any(Pageable.class)))
+                .willReturn(new PageImpl<>(List.of(resp)));
 
         mockMvc.perform(get("/api/wishlists")
                 .header("X-User-Id", userId)
@@ -85,7 +84,40 @@ class WishlistControllerTest {
                 .andExpect(jsonPath("$.content[0].id").value(1L))
                 .andExpect(jsonPath("$.content[0].productId").value(100L))
                 .andExpect(jsonPath("$.content[0].productName").value("Product A"))
+                .andExpect(jsonPath("$.content[0].price").value(15000))
+                .andExpect(jsonPath("$.content[0].listPrice").value(20000))
+                .andExpect(jsonPath("$.content[0].thumbnailUrl").value("https://image.posselect.com/a.png"))
+                .andExpect(jsonPath("$.content[0].stockQuantity").value(5))
+                .andExpect(jsonPath("$.content[0].available").value(true))
                 .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    @Test
+    @DisplayName("찜 목록 size 는 1..100 으로, page 는 0 이상으로 클램핑된다 (product.api#177)")
+    void getWishlistsClampsPageAndSize() throws Exception {
+        String userId = "user-1";
+        given(wishlistService.getWishlistResponses(eq(userId), any(Pageable.class)))
+                .willReturn(new PageImpl<>(List.of()));
+
+        mockMvc.perform(get("/api/wishlists")
+                .header("X-User-Id", userId)
+                .param("page", "-3")
+                .param("size", "500"))
+                .andExpect(status().isOk());
+
+        ArgumentCaptor<Pageable> captor = ArgumentCaptor.forClass(Pageable.class);
+        org.mockito.Mockito.verify(wishlistService).getWishlistResponses(eq(userId), captor.capture());
+        org.assertj.core.api.Assertions.assertThat(captor.getValue().getPageNumber()).isZero();
+        org.assertj.core.api.Assertions.assertThat(captor.getValue().getPageSize()).isEqualTo(100);
+
+        mockMvc.perform(get("/api/wishlists")
+                .header("X-User-Id", userId)
+                .param("size", "0"))
+                .andExpect(status().isOk());
+
+        org.mockito.Mockito.verify(wishlistService, org.mockito.Mockito.times(2))
+                .getWishlistResponses(eq(userId), captor.capture());
+        org.assertj.core.api.Assertions.assertThat(captor.getValue().getPageSize()).isEqualTo(1);
     }
 
     @Test

@@ -49,6 +49,25 @@ public interface ProductRepository extends JpaRepository<Product, Long>, JpaSpec
     List<Product> findByIdInAndStatus(Collection<Long> ids, ProductStatus status);
 
     /**
+     * 같은 카테고리의 다른 LIVE 상품을 리뷰 수·평점·최신 순으로 결정적으로 반환한다(product.api#177).
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
+    @Query("""
+            SELECT p FROM Product p
+            WHERE p.category.id = :categoryId
+              AND p.status = com.dh.product.domain.ProductStatus.LIVE
+              AND p.id <> :excludeId
+            ORDER BY p.reviewCount DESC, p.ratingAvg DESC NULLS LAST, p.id DESC
+            """)
+    List<Product> findRelatedLive(
+            @Param("categoryId") Long categoryId,
+            @Param("excludeId") Long excludeId,
+            Pageable pageable);
+
+    /**
      * 대분류마다 하위 카테고리 전체에서 최신 LIVE 상품 {@code perRoot} 건의 id(product.api#160).
      * 카테고리별로 최신 {@code perRoot} 건씩만 인덱스(V30)로 읽은 뒤 대분류 안에서 다시 추린다 -
      * 상품 수가 늘어도 읽는 행은 카테고리 수에만 비례한다. 등록 시각이 같으면 id 가 큰 쪽이 먼저다.
