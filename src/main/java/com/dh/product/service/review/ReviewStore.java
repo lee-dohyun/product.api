@@ -90,7 +90,7 @@ public class ReviewStore {
                 .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
 
         // 소유자 불일치는 403 이 아니라 404 를 반환한다(존재 여부 노출 차단, ~/msa/AGENTS.md §3).
-        if (!review.getUserId().equals(userId)) {
+        if (!isOwner(review, userId)) {
             throw new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId);
         }
 
@@ -161,7 +161,7 @@ public class ReviewStore {
             Long reviewId, String userId, short newRating, String newContent) {
         ProductReview review = reviewRepository.findById(reviewId)
                 .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
-        if (!review.getUserId().equals(userId)) {
+        if (!isOwner(review, userId)) {
             throw new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId);
         }
         if (review.getStatus() == ReviewStatus.HIDDEN) {
@@ -192,7 +192,7 @@ public class ReviewStore {
         if (review.getStatus() != ReviewStatus.VISIBLE) {
             throw new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId);
         }
-        if (review.getUserId().equals(userId)) {
+        if (isOwner(review, userId)) {
             throw new IllegalStateException("본인이 작성한 리뷰에는 도움이 돼요를 누를 수 없습니다.");
         }
         if (helpfulVoteRepository.existsByReviewIdAndUserId(reviewId, userId)) {
@@ -280,6 +280,11 @@ public class ReviewStore {
         reviewRepository.saveAndFlush(review);
         auditLogger.recordPartner(partner, "PARTNER_REVIEW_REPLY_DELETE", "REVIEW", String.valueOf(reviewId),
                 "sellerId=" + partner.sellerId() + ", productId=" + product.getId());
+    }
+
+    /** 탈퇴한 회원의 리뷰는 {@code user_id} 가 null 이라 누구의 것도 아니다(gateway#446). */
+    private static boolean isOwner(ProductReview review, String userId) {
+        return review.getUserId() != null && review.getUserId().equals(userId);
     }
 
     private void recalculateProductStats(Product product) {

@@ -42,7 +42,8 @@ public class ProductReview {
     @Column(name = "order_item_id", nullable = false, unique = true)
     private Long orderItemId;
 
-    @Column(name = "user_id", nullable = false, length = 128)
+    /** 작성자의 Keycloak {@code sub}. 탈퇴한 회원의 리뷰는 {@code null} 이다(gateway#446). */
+    @Column(name = "user_id", length = 128)
     private String userId;
 
     @Column(name = "author_display_name", length = 64)
