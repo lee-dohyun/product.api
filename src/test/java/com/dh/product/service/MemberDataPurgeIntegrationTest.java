@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -103,7 +104,7 @@ class MemberDataPurgeIntegrationTest {
     }
 
     @Test
-    @DisplayName("익명이 된 리뷰는 목록에 그대로 나오고, 다른 회원이 지우려 하면 404 다")
+    @DisplayName("익명이 된 리뷰는 목록에 그대로 나오고, 다른 회원은 도움이 돼요만 누를 수 있고 수정·삭제는 404 다")
     void anonymizedReviewStaysReadableAndOwnerless() throws Exception {
         purge(LEAVER).andExpect(status().isOk());
         Long reviewId = jdbc.queryForObject("SELECT id FROM product_reviews WHERE order_item_id = 1", Long.class);
@@ -111,6 +112,12 @@ class MemberDataPurgeIntegrationTest {
         mockMvc.perform(get("/api/products/{id}/reviews", productId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items.length()").value(2));
+        mockMvc.perform(post("/api/reviews/{id}/helpful", reviewId).header("X-User-Id", OTHER))
+                .andExpect(status().isOk());
+        mockMvc.perform(put("/api/reviews/{id}", reviewId).header("X-User-Id", OTHER)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"rating\": 1, \"content\": \"남의 리뷰 고치기\"}"))
+                .andExpect(status().isNotFound());
         mockMvc.perform(delete("/api/reviews/{id}", reviewId).header("X-User-Id", OTHER))
                 .andExpect(status().isNotFound());
         assertThat(count("product_reviews WHERE id = ?", reviewId)).isOne();
