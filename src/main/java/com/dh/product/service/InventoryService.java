@@ -61,6 +61,12 @@ public class InventoryService {
     /** admin이 재고 수량을 직접 바꿨을 때 - 델타를 이력에 남긴다. */
     @Transactional
     public void adjustTo(ProductVariant variant, int newQuantity) {
+        adjustTo(variant, newQuantity, "관리자 수동 조정");
+    }
+
+    /** 재고 수량 직접 조정(사유 지정, 파트너 LIVE 재고 수정 등에서 재사용). */
+    @Transactional
+    public void adjustTo(ProductVariant variant, int newQuantity, String reason) {
         Inventory inventory = getOrThrow(variant.getId());
         int oldQuantity = inventory.getQuantity();
         int delta = newQuantity - oldQuantity;
@@ -69,7 +75,8 @@ public class InventoryService {
         }
         inventory.setTo(newQuantity);
         evictProductCache(variant.getProduct().getId());
-        record(inventory, InventoryTransactionType.ADJUSTMENT, delta, null, "관리자 수동 조정");
+        String effectiveReason = (reason != null && !reason.isBlank()) ? reason.trim() : "관리자 수동 조정";
+        record(inventory, InventoryTransactionType.ADJUSTMENT, delta, null, effectiveReason);
         if (oldQuantity == 0 && newQuantity > 0) {
             eventPublisher.publishEvent(new VariantRestockedEvent(
                     variant.getProduct().getId(),

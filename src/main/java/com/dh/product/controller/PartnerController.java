@@ -4,7 +4,9 @@ import java.util.List;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -19,6 +21,8 @@ import com.dh.product.dto.PartnerDtos.PartnerOptionsRequest;
 import com.dh.product.dto.PolicyDtos.ProductPolicyRequest;
 import com.dh.product.dto.PolicyDtos.ProductPolicyResponse;
 import com.dh.product.dto.PartnerDtos.PartnerProductRequest;
+import com.dh.product.dto.PartnerDtos.PartnerStatusUpdateRequest;
+import com.dh.product.dto.PartnerDtos.PartnerStockUpdateRequest;
 import com.dh.product.dto.PartnerDtos.PartnerVariantRequest;
 import com.dh.product.dto.ProductDtos.VariantResponse;
 import com.dh.product.dto.PartnerDtos.PartnerProductSummary;
@@ -132,6 +136,45 @@ public class PartnerController {
         adminAuditLogger.recordPartner(partner, "PARTNER_VARIANT_UPDATE", "VARIANT", String.valueOf(variantId),
                 "sellerId=" + partner.sellerId() + ", productId=" + id);
         return response;
+    }
+
+    /** LIVE/PAUSED 상품의 SKU 재고 전용 수정(gateway#464). */
+    @PatchMapping("/products/{id}/variants/{variantId}/stock")
+    public VariantResponse updateStock(
+            @PathVariable Long id,
+            @PathVariable Long variantId,
+            @Valid @RequestBody PartnerStockUpdateRequest body,
+            HttpServletRequest request) {
+        PartnerPrincipal partner = partner(request);
+        VariantResponse response = partnerProductService.updateLiveStock(partner.sellerId(), id, variantId, body);
+        adminAuditLogger.recordPartner(partner, "PARTNER_VARIANT_STOCK_UPDATE", "VARIANT", String.valueOf(variantId),
+                "sellerId=" + partner.sellerId() + ", productId=" + id + ", stockQuantity=" + body.stockQuantity());
+        return response;
+    }
+
+    /** LIVE <-> PAUSED 판매 상태 전환(gateway#464). */
+    @PatchMapping("/products/{id}/status")
+    public ProductResponse updateStatus(
+            @PathVariable Long id,
+            @Valid @RequestBody PartnerStatusUpdateRequest body,
+            HttpServletRequest request) {
+        PartnerPrincipal partner = partner(request);
+        ProductResponse response = partnerProductService.updateLiveStatus(partner.sellerId(), id, body.status());
+        String action = body.status() == com.dh.product.domain.ProductStatus.PAUSED
+                ? "PARTNER_PRODUCT_PAUSE" : "PARTNER_PRODUCT_RESUME";
+        adminAuditLogger.recordPartner(partner, action, "PRODUCT", String.valueOf(id),
+                "sellerId=" + partner.sellerId() + ", status=" + body.status());
+        return response;
+    }
+
+    /** DRAFT 상품 삭제(검수 진행 중이면 409, gateway#464). */
+    @DeleteMapping("/products/{id}")
+    public ResponseEntity<Void> deleteDraft(@PathVariable Long id, HttpServletRequest request) {
+        PartnerPrincipal partner = partner(request);
+        partnerProductService.deleteDraft(partner.sellerId(), id);
+        adminAuditLogger.recordPartner(partner, "PARTNER_PRODUCT_DELETE", "PRODUCT", String.valueOf(id),
+                "sellerId=" + partner.sellerId());
+        return ResponseEntity.noContent().build();
     }
 
     /** 카테고리가 요구하는 고시 항목. 공개 경로(/api/categories/{id}/requirement)와 같은 값 - 포털이 한 호스트로만 부르게. */

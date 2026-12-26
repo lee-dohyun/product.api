@@ -185,7 +185,7 @@ class ProductControllerVisibilityTest {
     /** admin.front#50 - 관리자 목록(판매자·상태 포함)은 직원 전용이다. 비직원에게는 존재 자체를 숨긴다(404). */
     @Test
     void manageListIsNotFoundForAnonymous() {
-        assertThatThrownBy(() -> controller.manage(null, null, null, null, new MockHttpServletRequest()))
+        assertThatThrownBy(() -> controller.manage(null, null, null, 5, null, null, new MockHttpServletRequest()))
                 .isInstanceOf(NoSuchElementException.class);
     }
 
@@ -195,15 +195,15 @@ class ProductControllerVisibilityTest {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader("Authorization", "Bearer token");
 
-        given(productService.listForManagement(ProductStatus.DRAFT, "컵", 0, 20))
+        given(productService.listForManagement(ProductStatus.DRAFT, "컵", null, 5, 0, 20))
                 .willReturn(new org.springframework.data.domain.PageImpl<>(
                         java.util.List.of(), org.springframework.data.domain.PageRequest.of(0, 20), 131));
 
-        var response = controller.manage("DRAFT", "컵", null, null, request);
+        var response = controller.manage("DRAFT", "컵", null, 5, null, null, request);
 
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("131");
         // product.api#160 - 한 번에 읽는 양의 상한. 넘으면 400.
-        assertThatThrownBy(() -> controller.manage(null, null, 0, 101, request))
+        assertThatThrownBy(() -> controller.manage(null, null, null, 5, 0, 101, request))
                 .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
     }
 
