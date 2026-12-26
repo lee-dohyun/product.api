@@ -14,6 +14,14 @@ public class CartDtos {
     public record CartItemUpdateRequest(@NotNull @Min(0) Integer quantity) {
     }
 
+    /**
+     * 장바구니 한 줄 응답(product.api#177). {@code optionSummary}, {@code stockQuantity}, {@code available}
+     * 은 기존 클라이언트에 하위 호환되는 추가 필드다.
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
     public record CartItemResponse(
             Long variantId,
             Long productId,
@@ -21,7 +29,20 @@ public class CartDtos {
             BigDecimal price,
             Integer quantity,
             String thumbnailUrl,
+            String optionSummary,
+            Integer stockQuantity,
+            boolean available,
             boolean isDemo) {
+
+        public CartItemResponse(
+                Long variantId,
+                Long productId,
+                String name,
+                BigDecimal price,
+                Integer quantity,
+                String thumbnailUrl) {
+            this(variantId, productId, name, price, quantity, thumbnailUrl, null, 0, true, false);
+        }
     }
 
     /**

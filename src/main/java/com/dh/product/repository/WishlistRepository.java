@@ -14,8 +14,12 @@ import com.dh.product.domain.WishlistItem;
 @Repository
 public interface WishlistRepository extends JpaRepository<WishlistItem, Long> {
     
-    @Query(value = "SELECT w FROM WishlistItem w JOIN FETCH w.product WHERE w.userId = :userId",
-           countQuery = "SELECT count(w) FROM WishlistItem w WHERE w.userId = :userId")
+    // 미공개 DRAFT 상품은 찜 목록에서 제외해 이름/존재 노출을 막는다.
+    // PAUSED/ARCHIVED 는 기존 찜 항목으로 남기되 응답에서 available=false 로 표시한다(product.api#177).
+    @Query(value = "SELECT w FROM WishlistItem w JOIN FETCH w.product p WHERE w.userId = :userId"
+            + " AND p.status <> com.dh.product.domain.ProductStatus.DRAFT",
+           countQuery = "SELECT count(w) FROM WishlistItem w WHERE w.userId = :userId"
+                   + " AND w.product.status <> com.dh.product.domain.ProductStatus.DRAFT")
     Page<WishlistItem> findByUserId(@Param("userId") String userId, Pageable pageable);
     
     /** 찜 여부 표시용 - 상품을 조인하지 않고 ID 만 읽는다. 최근에 찜한 것부터. */

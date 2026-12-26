@@ -24,6 +24,8 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class WishlistController {
 
+    static final int MAX_PAGE_SIZE = 100;
+
     private final WishlistService wishlistService;
 
     @PostMapping
@@ -33,15 +35,22 @@ public class WishlistController {
         return ResponseEntity.ok(wishlistService.addWishlist(userId, productId));
     }
 
+    /**
+     * 찜 목록을 페이지 범위 클램핑({@code page >= 0}, {@code size 1..100}) 및 배치 보강해 반환한다(product.api#177).
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
     @GetMapping
     public ResponseEntity<Page<WishlistResponse>> getWishlists(
             @RequestHeader("X-User-Id") String userId,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size) {
-        PageRequest pageRequest = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
-        Page<WishlistResponse> responses = wishlistService.getWishlists(userId, pageRequest)
-                .map(WishlistResponse::from);
-        return ResponseEntity.ok(responses);
+        int safePage = Math.max(0, page);
+        int safeSize = Math.max(1, Math.min(size, MAX_PAGE_SIZE));
+        PageRequest pageRequest = PageRequest.of(safePage, safeSize, Sort.by(Sort.Direction.DESC, "createdAt"));
+        return ResponseEntity.ok(wishlistService.getWishlistResponses(userId, pageRequest));
     }
 
     @GetMapping("/product-ids")

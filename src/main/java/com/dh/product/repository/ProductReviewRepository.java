@@ -1,6 +1,7 @@
 package com.dh.product.repository;
 
 import java.util.Collection;
+import java.util.List;
 import java.util.Set;
 
 import org.springframework.data.domain.Page;
@@ -12,11 +13,17 @@ import org.springframework.data.repository.query.Param;
 import com.dh.product.domain.ProductReview;
 import com.dh.product.domain.ReviewStatus;
 
-/** 상품 리뷰 조회·집계 리포지토리 (gateway#333). */
+/** 상품 리뷰 조회·집계 리포지토리 (gateway#333, product.api#177). */
 public interface ProductReviewRepository extends JpaRepository<ProductReview, Long> {
 
     Page<ProductReview> findByProductIdAndStatusOrderByCreatedAtDesc(
             Long productId, ReviewStatus status, Pageable pageable);
+
+    Page<ProductReview> findByProductIdAndStatus(
+            Long productId, ReviewStatus status, Pageable pageable);
+
+    Page<ProductReview> findByProductIdAndStatusAndRating(
+            Long productId, ReviewStatus status, short rating, Pageable pageable);
 
     Page<ProductReview> findByUserIdOrderByCreatedAtDesc(String userId, Pageable pageable);
 
@@ -33,6 +40,22 @@ public interface ProductReviewRepository extends JpaRepository<ProductReview, Lo
             """)
     ReviewStatsRow aggregateVisibleStats(@Param("productId") Long productId);
 
+    /**
+     * 공개(VISIBLE) 리뷰의 별점별 건수 분포를 집계한다(product.api#177).
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
+    @Query("""
+            select r.rating as rating, count(r) as cnt
+            from ProductReview r
+            where r.productId = :productId
+              and r.status = com.dh.product.domain.ReviewStatus.VISIBLE
+            group by r.rating
+            """)
+    List<RatingCountRow> countVisibleByRating(@Param("productId") Long productId);
+
     @Query("""
             select r from ProductReview r
             where (:status is null or r.status = :status)
@@ -48,5 +71,11 @@ public interface ProductReviewRepository extends JpaRepository<ProductReview, Lo
         long getReviewCount();
 
         Double getRatingAvg();
+    }
+
+    interface RatingCountRow {
+        short getRating();
+
+        long getCnt();
     }
 }

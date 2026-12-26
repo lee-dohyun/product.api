@@ -244,6 +244,58 @@ class ProductServiceTest {
     }
 
     @Test
+    void createAndUpdateProduct_IgnoreClientSuppliedRatingAvgAndReviewCount() {
+        Category cat = new Category();
+        org.springframework.test.util.ReflectionTestUtils.setField(cat, "id", 10L);
+        Seller seller = new Seller();
+        org.springframework.test.util.ReflectionTestUtils.setField(seller, "id", 1L);
+        seller.setName("포스셀렉트");
+
+        given(categoryRepository.findById(10L)).willReturn(Optional.of(cat));
+        given(sellerRepository.findById(1L)).willReturn(Optional.of(seller));
+        given(productRepository.save(any(Product.class))).willAnswer(inv -> {
+            Product p = inv.getArgument(0);
+            org.springframework.test.util.ReflectionTestUtils.setField(p, "id", 50L);
+            return p;
+        });
+        given(productVariantRepository.findByProductId(50L)).willReturn(List.of());
+
+        ProductResponse created = productService.createProduct(new com.dh.product.dto.ProductDtos.ProductCreateRequest(
+                10L, "New Product", null, BigDecimal.valueOf(10000), 5, List.of(),
+                null, new BigDecimal("5.0"), 999, null, false, "브랜드", null, "LIVE"));
+        assertThat(created.ratingAvg()).isNull();
+        assertThat(created.reviewCount()).isZero();
+
+        Product existing = new Product();
+        org.springframework.test.util.ReflectionTestUtils.setField(existing, "id", 50L);
+        existing.setCategory(cat);
+        existing.setName("Existing");
+        existing.setSeller(seller);
+        existing.setStatus(ProductStatus.LIVE);
+        existing.setRatingAvg(new BigDecimal("4.2"));
+        existing.setReviewCount(17);
+        given(productRepository.findById(50L)).willReturn(Optional.of(existing));
+
+        ProductResponse updated = productService.updateProduct(50L, new ProductUpdateRequest(
+                10L, "Existing Updated", null, BigDecimal.valueOf(12000), 10, List.of(),
+                null, new BigDecimal("1.0"), 0, null, false, "브랜드", null, null));
+        assertThat(updated.ratingAvg()).isEqualByComparingTo(new BigDecimal("4.2"));
+        assertThat(updated.reviewCount()).isEqualTo(17);
+    }
+
+    @Test
+    void getSummariesByIds_DeduplicatesAndPreservesOrderAndExcludesHidden() {
+        Product p1 = productWithStatus(1L, ProductStatus.LIVE);
+        Product p2 = productWithStatus(2L, ProductStatus.LIVE);
+        Product p3 = productWithStatus(3L, ProductStatus.DRAFT);
+        given(productRepository.findAllById(List.of(2L, 3L, 1L))).willReturn(List.of(p1, p2, p3));
+
+        List<ProductSummaryResponse> result = productService.getSummariesByIds(List.of(2L, 3L, 2L, 1L));
+
+        assertThat(result).extracting(ProductSummaryResponse::id).containsExactly(2L, 1L);
+    }
+
+    @Test
     void createVariant_WithOptionValues_ShouldDeactivateOptionlessDefaultVariant() {
         // given: createProduct가 만든 옵션 없는 기본 variant가 남아 있는 상태
         Category cat = new Category();

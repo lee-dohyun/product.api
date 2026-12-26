@@ -17,11 +17,16 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.dh.product.domain.Inventory;
+import com.dh.product.domain.Offer;
+import com.dh.product.domain.ProductOptionValue;
 import com.dh.product.domain.ProductPolicy;
 import com.dh.product.domain.ProductVariant;
 import com.dh.product.dto.CartDtos.CartItemResponse;
 import com.dh.product.dto.CartDtos.CartResponse;
+import com.dh.product.repository.InventoryRepository;
 import com.dh.product.repository.ProductVariantRepository;
+import com.dh.product.service.offer.OfferService;
 import com.dh.product.service.shipping.ShippingFeeCalculator;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -44,15 +49,23 @@ public class CartService {
 
     private final StringRedisTemplate redisTemplate;
     private final ProductVariantRepository productVariantRepository;
+    private final InventoryRepository inventoryRepository;
+    private final OfferService offerService;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private final PurchaseRules purchaseRules;
 
-    public CartService(StringRedisTemplate redisTemplate, ProductVariantRepository productVariantRepository,
-            PurchaseRules purchaseRules) {
+    public CartService(
+            StringRedisTemplate redisTemplate,
+            ProductVariantRepository productVariantRepository,
+            PurchaseRules purchaseRules,
+            InventoryRepository inventoryRepository,
+            OfferService offerService) {
         this.redisTemplate = redisTemplate;
         this.productVariantRepository = productVariantRepository;
         this.purchaseRules = purchaseRules;
+        this.inventoryRepository = inventoryRepository;
+        this.offerService = offerService;
     }
 
     /** 이 상품의 장바구니 합계(같은 상품의 SKU 전부)로 판매 기간·최대 수량을 판정한다(product.api#97). */
@@ -149,30 +162,61 @@ public class CartService {
         return toResponse(readItems(cartId));
     }
 
+    /**
+     * 장바구니에 SKU 를 담는다. 숨김 상품(404), 비활성 옵션·재고 부족(409), 구매 규칙 위반(409)을 모두
+     * 저장 전에 검증한다(product.api#74, #97, #177).
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
     public CartResponse addItem(String cartId, Long variantId, int quantity) {
         // 숨김 상품의 SKU 는 없는 SKU 와 똑같이 거부한다(product.api#74) - variant id 는 순번이라 추측할 수 있다.
         ProductVariant variant = productVariantRepository.findById(variantId)
                 .filter(v -> v.getProduct().isPubliclyVisible())
                 .orElseThrow(() -> new NoSuchElementException("variant not found: " + variantId));
         Map<Long, Integer> items = readItems(cartId);
-        items.merge(variantId, quantity, Integer::sum);
+        int targetQuantity = items.merge(variantId, quantity, Integer::sum);
+        validateVariantAndStock(variant, targetQuantity);
         checkPurchaseRules(variant.getProduct().getId(), items);
         writeItems(cartId, items);
         return toResponse(items);
     }
 
+    /**
+     * 장바구니 수량을 바꾼다. 수량이 0 이하면 항상 제거를 허용하고, 1 이상이면 활성 옵션·재고·구매 규칙을
+     * 재검증한다(product.api#97, #177).
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
     public CartResponse updateItem(String cartId, Long variantId, int quantity) {
         Map<Long, Integer> items = readItems(cartId);
         if (quantity <= 0) {
             items.remove(variantId);
         } else {
             items.put(variantId, quantity);
-            // 수량을 늘릴 때도 판매 기간·최대 수량을 다시 본다(product.api#97). 줄이거나 빼는 건 항상 허용.
-            productVariantRepository.findById(variantId)
-                    .ifPresent(v -> checkPurchaseRules(v.getProduct().getId(), items));
+            // 수량을 늘릴 때도 활성 옵션·재고·판매 기간·최대 수량을 다시 본다. 줄이거나 빼는 건 항상 허용.
+            productVariantRepository.findById(variantId).ifPresent(v -> {
+                validateVariantAndStock(v, quantity);
+                checkPurchaseRules(v.getProduct().getId(), items);
+            });
         }
         writeItems(cartId, items);
         return toResponse(items);
+    }
+
+    private void validateVariantAndStock(ProductVariant variant, int requestedQuantity) {
+        if (!variant.isActive()) {
+            throw new IllegalStateException("판매 중지된 옵션입니다.");
+        }
+        int stock = inventoryRepository.findByVariantId(variant.getId())
+                .map(Inventory::getQuantity)
+                .orElse(0);
+        if (stock < requestedQuantity) {
+            throw new IllegalStateException("재고가 부족합니다. (현재 재고: " + stock + ")");
+        }
     }
 
     public CartResponse removeItem(String cartId, Long variantId) {
@@ -219,11 +263,16 @@ public class CartService {
         Map<Long, ProductVariant> variants = productVariantRepository.findAllById(items.keySet()).stream()
                 .collect(Collectors.toMap(ProductVariant::getId, v -> v));
 
-        // 배송비 정책은 상품 묶음으로 한 번만 읽는다(product.api#72 와 같은 N+1 방지).
+        // 배송비 정책·재고·대표 오퍼를 묶음으로 한 번씩만 읽는다(N+1 방지, product.api#72, #177).
         Map<Long, ProductPolicy> policies = purchaseRules.policiesOf(variants.values().stream()
                 .map(v -> v.getProduct().getId())
                 .distinct()
                 .toList());
+        Map<Long, Integer> stockByVariant = inventoryRepository.findByVariantIdIn(variants.keySet()).stream()
+                .collect(Collectors.toMap(inv -> inv.getVariant().getId(), Inventory::getQuantity));
+        Map<Long, Offer> featuredByVariant = offerService.featuredOffersOfActive(
+                List.of(new ArrayList<>(variants.values())));
+
         BigDecimal total = BigDecimal.ZERO;
         List<CartItemResponse> responses = new ArrayList<>();
         List<ShippingFeeCalculator.Line> shippingLines = new ArrayList<>();
@@ -234,15 +283,28 @@ public class CartService {
             }
             int quantity = entry.getValue();
             var product = variant.getProduct();
+            Offer offer = featuredByVariant.get(variant.getId());
+            BigDecimal unitPrice = offer != null ? offer.getPrice() : variant.getPrice();
+            int stockQuantity = stockByVariant.getOrDefault(variant.getId(), 0);
+            boolean available = variant.isActive() && product.isPubliclyVisible() && stockQuantity > 0;
+            String optionSummary = variant.getOptionValues().isEmpty()
+                    ? null
+                    : variant.getOptionValues().stream()
+                            .map(ProductOptionValue::getValue)
+                            .collect(Collectors.joining(" / "));
+
             responses.add(new CartItemResponse(
                     variant.getId(),
                     product.getId(),
                     product.getName(),
-                    variant.getPrice(),
+                    unitPrice,
                     quantity,
                     product.getImages().isEmpty() ? null : product.getImages().get(0).getImageUrl(),
+                    optionSummary,
+                    stockQuantity,
+                    available,
                     product.isDemo()));
-            BigDecimal amount = variant.getPrice().multiply(BigDecimal.valueOf(quantity));
+            BigDecimal amount = unitPrice.multiply(BigDecimal.valueOf(quantity));
             total = total.add(amount);
             shippingLines.add(new ShippingFeeCalculator.Line(
                     product.getSeller().getId(), amount, policies.get(product.getId())));

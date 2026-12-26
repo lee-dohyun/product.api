@@ -41,10 +41,6 @@ public class Banner {
     
     private Boolean isActive;
 
-    // 데모 시드 여부(V8, gateway#447). 새로 등록하는 배너는 기본값 false 다.
-    @Column(name = "is_demo", nullable = false)
-    private boolean demo = false;
-
     /** 노출 시작 시각. null 이면 제한 없음. */
     private Instant startsAt;
 

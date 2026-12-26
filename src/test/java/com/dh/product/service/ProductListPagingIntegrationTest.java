@@ -120,7 +120,9 @@ class ProductListPagingIntegrationTest {
         }
         create("기본쪽나눔 초안", "DRAFT");
 
-        var response = productController.list(null, "기본쪽나눔", null, null, null, false, false, null, null, new MockHttpServletRequest());
+        var response = productController.list(
+                null, "기본쪽나눔", null, null, null, false, null, null, null, false, null, null,
+                new MockHttpServletRequest());
 
         assertThat(response.getStatusCode().value()).isEqualTo(200);
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("22");

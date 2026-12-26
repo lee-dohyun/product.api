@@ -99,7 +99,7 @@ class ProductControllerVisibilityTest {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.addHeader("Authorization", "Bearer token");
 
-        var response = controller.list(null, null, null, null, null, false, false, null, null, request);
+        var response = controller.list(null, null, null, null, null, false, null, null, null, false, null, null, request);
 
         verify(productService).listProductsPage(ProductListCondition.of(null, null), true, 0, ProductController.DEFAULT_PAGE_SIZE);
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("3");
@@ -110,7 +110,7 @@ class ProductControllerVisibilityTest {
         given(productService.listProductsPage(ProductListCondition.of(null, null), false, 0, ProductController.DEFAULT_PAGE_SIZE))
                 .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, ProductController.DEFAULT_PAGE_SIZE), 129));
 
-        var response = controller.list(null, null, null, null, null, false, false, null, null, new MockHttpServletRequest());
+        var response = controller.list(null, null, null, null, null, false, null, null, null, false, null, null, new MockHttpServletRequest());
 
         verify(productService).listProductsPage(ProductListCondition.of(null, null), false, 0, ProductController.DEFAULT_PAGE_SIZE);
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("129");
@@ -120,11 +120,11 @@ class ProductControllerVisibilityTest {
     @Test
     void excludeDemoParameterPassesThroughToService() {
         ProductListCondition expected = new ProductListCondition(
-                null, null, null, null, false, com.dh.product.service.ProductSort.LATEST, true);
+                null, null, null, null, false, com.dh.product.service.ProductSort.LATEST, null, null, null, true);
         given(productService.listProductsPage(expected, false, 0, ProductController.DEFAULT_PAGE_SIZE))
                 .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, ProductController.DEFAULT_PAGE_SIZE), 0));
 
-        var response = controller.list(null, null, null, null, null, false, true, null, null, new MockHttpServletRequest());
+        var response = controller.list(null, null, null, null, null, false, null, null, null, true, null, null, new MockHttpServletRequest());
 
         verify(productService).listProductsPage(expected, false, 0, ProductController.DEFAULT_PAGE_SIZE);
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("0");
@@ -136,7 +136,7 @@ class ProductControllerVisibilityTest {
         given(productService.listProductsPage(ProductListCondition.of(null, null), false, 1, 20))
                 .willReturn(new PageImpl<>(List.of(), PageRequest.of(1, 20), 45));
 
-        var response = controller.list(null, null, null, null, null, false, false, 1, null, new MockHttpServletRequest());
+        var response = controller.list(null, null, null, null, null, false, null, null, null, false, 1, null, new MockHttpServletRequest());
 
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("45");
         assertThat(response.getBody()).isEmpty();
@@ -147,7 +147,7 @@ class ProductControllerVisibilityTest {
         given(productService.listProductsPage(ProductListCondition.of(null, null), false, 0, ProductController.MAX_PAGE_SIZE))
                 .willReturn(new PageImpl<>(List.of(), PageRequest.of(0, ProductController.MAX_PAGE_SIZE), 129));
 
-        var response = controller.list(null, null, null, null, null, false, false, 0, ProductController.MAX_PAGE_SIZE, new MockHttpServletRequest());
+        var response = controller.list(null, null, null, null, null, false, null, null, null, false, 0, ProductController.MAX_PAGE_SIZE, new MockHttpServletRequest());
 
         verify(productService).listProductsPage(ProductListCondition.of(null, null), false, 0, ProductController.MAX_PAGE_SIZE);
         assertThat(response.getHeaders().getFirst("X-Total-Count")).isEqualTo("129");
@@ -156,10 +156,30 @@ class ProductControllerVisibilityTest {
     @Test
     void pagedListRejectsOutOfRange() {
         for (Integer[] bad : new Integer[][] { { -1, 20 }, { 0, 0 }, { 0, 101 }, { -1, null }, { null, 0 }, { null, 101 } }) {
-            assertThatThrownBy(() -> controller.list(null, null, null, null, null, false, false, bad[0], bad[1], new MockHttpServletRequest()))
+            assertThatThrownBy(() -> controller.list(null, null, null, null, null, false, null, null, null, false, bad[0], bad[1], new MockHttpServletRequest()))
                     .isInstanceOfSatisfying(ResponseStatusException.class,
                             e -> assertThat(e.getStatusCode().value()).isEqualTo(400));
         }
+    }
+
+    @Test
+    void relatedOfDraftIsNotFoundForAnonymous() {
+        given(productService.getProduct(7L)).willReturn(response("DRAFT"));
+
+        assertThatThrownBy(() -> controller.related(7L, 8, new MockHttpServletRequest()))
+                .isInstanceOf(NoSuchElementException.class);
+        org.mockito.Mockito.verify(productService, org.mockito.Mockito.never())
+                .getRelatedProducts(org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt());
+    }
+
+    @Test
+    void summariesRejectsMoreThanMaxIds() {
+        List<Long> tooMany = java.util.stream.LongStream.rangeClosed(1, ProductController.MAX_BATCH_SUMMARIES + 1)
+                .boxed()
+                .toList();
+        assertThatThrownBy(() -> controller.summaries(tooMany))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(400));
     }
 
     /** admin.front#50 - 관리자 목록(판매자·상태 포함)은 직원 전용이다. 비직원에게는 존재 자체를 숨긴다(404). */

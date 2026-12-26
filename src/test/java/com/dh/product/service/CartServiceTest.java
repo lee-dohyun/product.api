@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.Set;
@@ -23,14 +24,21 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 
+import com.dh.product.domain.Inventory;
+import com.dh.product.domain.Offer;
+import com.dh.product.domain.OfferStatus;
 import com.dh.product.domain.Product;
+import com.dh.product.domain.ProductOption;
+import com.dh.product.domain.ProductOptionValue;
 import com.dh.product.domain.ProductPolicy;
 import com.dh.product.domain.ProductStatus;
 import com.dh.product.domain.ProductVariant;
 import com.dh.product.domain.Seller;
 import com.dh.product.domain.ShippingFeeType;
 import com.dh.product.dto.CartDtos.CartResponse;
+import com.dh.product.repository.InventoryRepository;
 import com.dh.product.repository.ProductVariantRepository;
+import com.dh.product.service.offer.OfferService;
 
 @ExtendWith(MockitoExtension.class)
 class CartServiceTest {
@@ -46,6 +54,12 @@ class CartServiceTest {
 
     @Mock
     private PurchaseRules purchaseRules;
+
+    @Mock
+    private InventoryRepository inventoryRepository;
+
+    @Mock
+    private OfferService offerService;
 
     @InjectMocks
     private CartService cartService;
@@ -90,6 +104,9 @@ class CartServiceTest {
         org.springframework.test.util.ReflectionTestUtils.setField(variant, "id", 1L);
         org.springframework.test.util.ReflectionTestUtils.setField(product, "id", 100L);
         given(productVariantRepository.findById(1L)).willReturn(Optional.of(variant));
+        given(inventoryRepository.findByVariantId(1L)).willReturn(Optional.of(new Inventory(variant, 10)));
+        given(inventoryRepository.findByVariantIdIn(Set.of(1L))).willReturn(List.of(new Inventory(variant, 10)));
+        given(offerService.featuredOffersOfActive(any())).willReturn(Map.of());
 
         given(productVariantRepository.findAllById(Set.of(1L))).willReturn(List.of(variant));
 
@@ -101,7 +118,68 @@ class CartServiceTest {
         assertThat(response.items()).hasSize(1);
         assertThat(response.items().get(0).variantId()).isEqualTo(1L);
         assertThat(response.items().get(0).quantity()).isEqualTo(2);
+        assertThat(response.items().get(0).stockQuantity()).isEqualTo(10);
+        assertThat(response.items().get(0).available()).isTrue();
         assertThat(response.totalPrice()).isEqualByComparingTo(BigDecimal.valueOf(200)); // 100 * 2
+    }
+
+    @Test
+    void addItem_RejectsInactiveVariantAndInsufficientStock() {
+        Product product = new Product();
+        product.setStatus(ProductStatus.LIVE);
+        product.setSeller(seller());
+        org.springframework.test.util.ReflectionTestUtils.setField(product, "id", 100L);
+
+        ProductVariant inactive = new ProductVariant(product, "OFF", BigDecimal.valueOf(100));
+        inactive.setActive(false);
+        org.springframework.test.util.ReflectionTestUtils.setField(inactive, "id", 5L);
+        given(productVariantRepository.findById(5L)).willReturn(Optional.of(inactive));
+        given(valueOperations.get("cart:user1")).willReturn(null);
+
+        assertThatThrownBy(() -> cartService.addItem("user1", 5L, 1))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("판매 중지");
+
+        ProductVariant active = new ProductVariant(product, "LOW", BigDecimal.valueOf(100));
+        org.springframework.test.util.ReflectionTestUtils.setField(active, "id", 6L);
+        given(productVariantRepository.findById(6L)).willReturn(Optional.of(active));
+        given(inventoryRepository.findByVariantId(6L)).willReturn(Optional.of(new Inventory(active, 2)));
+
+        assertThatThrownBy(() -> cartService.addItem("user1", 6L, 3))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("재고가 부족");
+    }
+
+    @Test
+    void getCart_UsesOfferPriceAndPopulatesOptionSummaryStockAndAvailability() {
+        given(valueOperations.get("cart:user1")).willReturn("{\"1\":2}");
+
+        Product product = new Product();
+        product.setName("티셔츠");
+        product.setStatus(ProductStatus.LIVE);
+        product.setSeller(seller());
+        org.springframework.test.util.ReflectionTestUtils.setField(product, "id", 100L);
+
+        ProductOption color = new ProductOption(product, "색상");
+        ProductOption size = new ProductOption(product, "사이즈");
+        ProductVariant variant = new ProductVariant(product, "TSH-BLK-L", BigDecimal.valueOf(20000));
+        variant.getOptionValues().add(new ProductOptionValue(color, "블랙"));
+        variant.getOptionValues().add(new ProductOptionValue(size, "L"));
+        org.springframework.test.util.ReflectionTestUtils.setField(variant, "id", 1L);
+
+        Offer offer = new Offer(product.getSeller(), variant, BigDecimal.valueOf(15000), OfferStatus.ACTIVE);
+        given(productVariantRepository.findAllById(Set.of(1L))).willReturn(List.of(variant));
+        given(inventoryRepository.findByVariantIdIn(Set.of(1L))).willReturn(List.of(new Inventory(variant, 7)));
+        given(offerService.featuredOffersOfActive(any())).willReturn(Map.of(1L, offer));
+
+        CartResponse response = cartService.getCart("user1");
+
+        assertThat(response.items()).hasSize(1);
+        assertThat(response.items().get(0).price()).isEqualByComparingTo(BigDecimal.valueOf(15000));
+        assertThat(response.items().get(0).optionSummary()).isEqualTo("블랙 / L");
+        assertThat(response.items().get(0).stockQuantity()).isEqualTo(7);
+        assertThat(response.items().get(0).available()).isTrue();
+        assertThat(response.totalPrice()).isEqualByComparingTo(BigDecimal.valueOf(30000));
     }
 
     /** product.api#74 - 숨김 상품의 SKU 는 순번 id 로 추측해 담을 수 있으므로 없는 SKU 와 똑같이 거부한다. */
@@ -177,6 +255,7 @@ class CartServiceTest {
         org.springframework.test.util.ReflectionTestUtils.setField(v1, "id", 1L);
         org.springframework.test.util.ReflectionTestUtils.setField(v2, "id", 2L);
         given(productVariantRepository.findById(2L)).willReturn(Optional.of(v2));
+        given(inventoryRepository.findByVariantId(2L)).willReturn(Optional.of(new Inventory(v2, 10)));
         given(valueOperations.get("cart:user1")).willReturn("{\"1\":2}");
         given(productVariantRepository.findAllById(any())).willReturn(List.of(v1, v2));
         org.mockito.BDDMockito.willThrow(new PurchaseRuleViolationException("최대 2개"))

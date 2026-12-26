@@ -85,6 +85,9 @@ openai:
 order-api:
   base-url: ${ORDER_API_BASE_URL:http://order-api.customer.svc.cluster.local:8080}
 
+auth-api:
+  base-url: ${AUTH_API_BASE_URL:http://auth-api.customer.svc.cluster.local:8080}
+
 main-page:
   # 「베스트 상품」이 보는 최근 판매 기간(일, gateway#414).
   best-sales-days: ${BEST_SALES_DAYS:30}
@@ -93,6 +96,13 @@ resilience4j:
   circuitbreaker:
     instances:
       orderApiSales:
+        slidingWindowSize: 10
+        minimumNumberOfCalls: 5
+        failureRateThreshold: 50
+        waitDurationInOpenState: 30s
+        permittedNumberOfCallsInHalfOpenState: 2
+        automaticTransitionFromOpenToHalfOpenEnabled: true
+      authApiNotification:
         slidingWindowSize: 10
         minimumNumberOfCalls: 5
         failureRateThreshold: 50

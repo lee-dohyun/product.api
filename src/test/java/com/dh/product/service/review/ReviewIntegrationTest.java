@@ -99,6 +99,9 @@ class ReviewIntegrationTest {
     @Autowired
     private AdminAuditLogRepository auditRepository;
 
+    @Autowired
+    private CacheManager cacheManager;
+
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @MockitoBean
@@ -368,5 +371,109 @@ class ReviewIntegrationTest {
         assertThat(audits).extracting(AdminAuditLog::getAction)
                 .containsExactlyInAnyOrder("REVIEW_HIDE", "REVIEW_UNHIDE");
         assertThat(audits).allSatisfy(a -> assertThat(a.getActorSub()).isEqualTo("staff-pm-1"));
+    }
+
+    @Test
+    @DisplayName("비공개 상품의 리뷰 조회는 비직원에게 404 를 반환하고, STAFF(PRODUCT_MANAGER) 는 조회 가능하다 (product.api#177)")
+    void hiddenProductReviewsReturn404ForAnonymous() throws Exception {
+        String originalStatus = jdbc.queryForObject("SELECT status FROM products WHERE id = ?", String.class, productId);
+        var productCache = cacheManager.getCache(CacheNames.PRODUCT);
+        try {
+            jdbc.update("UPDATE products SET status = 'DRAFT' WHERE id = ?", productId);
+            if (productCache != null) {
+                productCache.evict(productId);
+            }
+            mockMvc.perform(get("/api/products/{id}/reviews", productId))
+                    .andExpect(status().isNotFound());
+
+            given(adminJwtVerifier.verify("pm-token"))
+                    .willReturn(new AdminPrincipal("staff-pm-1", "pm@posselect.com", Set.of("PRODUCT_MANAGER")));
+            mockMvc.perform(get("/api/products/{id}/reviews", productId)
+                            .header("Authorization", "Bearer pm-token"))
+                    .andExpect(status().isOk());
+        } finally {
+            jdbc.update("UPDATE products SET status = ? WHERE id = ?", originalStatus, productId);
+            if (productCache != null) {
+                productCache.evict(productId);
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("요청 본문의 authorDisplayName 위조를 무시하고 X-User-Name 헤더만 신뢰한다 (product.api#177)")
+    void ignoresUntrustedAuthorDisplayNameInRequestBody() throws Exception {
+        given(orderReviewClient.checkEligibility(777L, "user-777", productId))
+                .willReturn(new EligibilityCheck(true, 7770L, 777L, productId, null));
+
+        mockMvc.perform(post("/api/products/{id}/reviews", productId)
+                        .header("X-User-Id", "user-777")
+                        .header("X-User-Name", encode("일반고객"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"orderItemId": 777, "rating": 5, "content": "진짜 구매자", "authorDisplayName": "관리자"}
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.authorDisplayName").value("일반고객"));
+
+        given(orderReviewClient.checkEligibility(778L, "user-778", productId))
+                .willReturn(new EligibilityCheck(true, 7780L, 778L, productId, null));
+
+        mockMvc.perform(post("/api/products/{id}/reviews", productId)
+                        .header("X-User-Id", "user-778")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"orderItemId": 778, "rating": 5, "content": "사칭 시도", "authorDisplayName": "공식판매자"}
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.authorDisplayName").value("구매고객"));
+    }
+
+    @Test
+    @DisplayName("리뷰 정렬(latest/rating_desc/rating_asc), 별점 필터(1~5) 및 전체 별점 분포 ratingCounts 반환 (product.api#177)")
+    void supportsSortRatingFilterAndRatingCounts() throws Exception {
+        given(orderReviewClient.checkEligibility(801L, "u1", productId))
+                .willReturn(new EligibilityCheck(true, 8010L, 801L, productId, null));
+        given(orderReviewClient.checkEligibility(802L, "u2", productId))
+                .willReturn(new EligibilityCheck(true, 8020L, 802L, productId, null));
+        given(orderReviewClient.checkEligibility(803L, "u3", productId))
+                .willReturn(new EligibilityCheck(true, 8030L, 803L, productId, null));
+
+        mockMvc.perform(post("/api/products/{id}/reviews", productId).header("X-User-Id", "u1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderItemId\":801,\"rating\":2,\"content\":\"보통 이하\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/products/{id}/reviews", productId).header("X-User-Id", "u2")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderItemId\":802,\"rating\":5,\"content\":\"최고\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/products/{id}/reviews", productId).header("X-User-Id", "u3")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderItemId\":803,\"rating\":5,\"content\":\"만족\"}"))
+                .andExpect(status().isCreated());
+
+        // rating_asc -> 2점 먼저
+        mockMvc.perform(get("/api/products/{id}/reviews", productId).param("sort", "rating_asc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].rating").value(2))
+                .andExpect(jsonPath("$.items[1].rating").value(5))
+                .andExpect(jsonPath("$.ratingCounts['1']").value(0))
+                .andExpect(jsonPath("$.ratingCounts['2']").value(1))
+                .andExpect(jsonPath("$.ratingCounts['3']").value(0))
+                .andExpect(jsonPath("$.ratingCounts['4']").value(0))
+                .andExpect(jsonPath("$.ratingCounts['5']").value(2));
+
+        // rating=5 필터에도 ratingCounts 는 전체 분포(2점 포함) 유지
+        mockMvc.perform(get("/api/products/{id}/reviews", productId).param("rating", "5").param("sort", "rating_desc"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Total-Count", "2"))
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.ratingCounts['2']").value(1))
+                .andExpect(jsonPath("$.ratingCounts['5']").value(2));
+
+        // 잘못된 sort / rating -> 400
+        mockMvc.perform(get("/api/products/{id}/reviews", productId).param("sort", "popular"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/products/{id}/reviews", productId).param("rating", "6"))
+                .andExpect(status().isBadRequest());
     }
 }

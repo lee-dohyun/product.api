@@ -4,6 +4,7 @@ import java.util.NoSuchElementException;
 
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -13,6 +14,7 @@ import com.dh.product.domain.InventoryTransactionType;
 import com.dh.product.domain.ProductVariant;
 import com.dh.product.repository.InventoryRepository;
 import com.dh.product.repository.InventoryTransactionRepository;
+import com.dh.product.service.restock.VariantRestockedEvent;
 
 /**
  * 재고의 관리자/카탈로그 쪽 경로. 주문 차감은 여기 있지 않다 — 이 클래스에 차감을 넣었다가
@@ -35,14 +37,17 @@ public class InventoryService {
     private final InventoryRepository inventoryRepository;
     private final InventoryTransactionRepository inventoryTransactionRepository;
     private final CacheManager cacheManager;
+    private final ApplicationEventPublisher eventPublisher;
 
     public InventoryService(
             InventoryRepository inventoryRepository,
             InventoryTransactionRepository inventoryTransactionRepository,
-            CacheManager cacheManager) {
+            CacheManager cacheManager,
+            ApplicationEventPublisher eventPublisher) {
         this.inventoryRepository = inventoryRepository;
         this.inventoryTransactionRepository = inventoryTransactionRepository;
         this.cacheManager = cacheManager;
+        this.eventPublisher = eventPublisher;
     }
 
     /** variant 생성 시 재고 행을 함께 만든다 - 이 경로를 거치지 않고 만들어지는 variant는 없다. */
@@ -57,13 +62,21 @@ public class InventoryService {
     @Transactional
     public void adjustTo(ProductVariant variant, int newQuantity) {
         Inventory inventory = getOrThrow(variant.getId());
-        int delta = newQuantity - inventory.getQuantity();
+        int oldQuantity = inventory.getQuantity();
+        int delta = newQuantity - oldQuantity;
         if (delta == 0) {
             return;
         }
         inventory.setTo(newQuantity);
         evictProductCache(variant.getProduct().getId());
         record(inventory, InventoryTransactionType.ADJUSTMENT, delta, null, "관리자 수동 조정");
+        if (oldQuantity == 0 && newQuantity > 0) {
+            eventPublisher.publishEvent(new VariantRestockedEvent(
+                    variant.getProduct().getId(),
+                    variant.getId(),
+                    variant.getProduct().getName(),
+                    variant.getSku()));
+        }
     }
 
     @Transactional

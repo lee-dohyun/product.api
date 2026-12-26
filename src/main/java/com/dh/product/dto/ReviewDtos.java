@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 import com.dh.product.domain.ProductReview;
 
@@ -57,6 +58,13 @@ public final class ReviewDtos {
         }
     }
 
+    /**
+     * 상품별 리뷰 목록과 평점 요약·별점 분포(1~5 키, 없으면 0)를 돌려준다(gateway#333, product.api#177).
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
     public record ProductReviewPageResponse(
             Long productId,
             BigDecimal ratingAvg,
@@ -64,7 +72,19 @@ public final class ReviewDtos {
             long totalElements,
             int page,
             int size,
-            List<ReviewResponse> items) {
+            List<ReviewResponse> items,
+            Map<Integer, Long> ratingCounts) {
+
+        public ProductReviewPageResponse(
+                Long productId,
+                BigDecimal ratingAvg,
+                int reviewCount,
+                long totalElements,
+                int page,
+                int size,
+                List<ReviewResponse> items) {
+            this(productId, ratingAvg, reviewCount, totalElements, page, size, items, Map.of());
+        }
     }
 
     public record EligibleReviewItemResponse(

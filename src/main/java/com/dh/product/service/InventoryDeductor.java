@@ -12,6 +12,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,11 +20,14 @@ import org.springframework.transaction.annotation.Transactional;
 import com.dh.product.domain.Inventory;
 import com.dh.product.domain.InventoryTransaction;
 import com.dh.product.domain.InventoryTransactionType;
+import com.dh.product.domain.Product;
+import com.dh.product.domain.ProductVariant;
 import com.dh.product.dto.InventoryDtos.DeductItem;
 import com.dh.product.dto.InventoryDtos.InventoryBalanceResponse;
 import com.dh.product.dto.InventoryDtos.PartialRestoreItem;
 import com.dh.product.repository.InventoryRepository;
 import com.dh.product.repository.InventoryTransactionRepository;
+import com.dh.product.service.restock.VariantRestockedEvent;
 
 /**
  * 주문 재고 차감의 트랜잭션 경계 (Redmine posselect #211).
@@ -52,16 +56,19 @@ public class InventoryDeductor {
     private final InventoryTransactionRepository inventoryTransactionRepository;
     private final CacheManager cacheManager;
     private final JdbcTemplate jdbc;
+    private final ApplicationEventPublisher eventPublisher;
 
     public InventoryDeductor(
             InventoryRepository inventoryRepository,
             InventoryTransactionRepository inventoryTransactionRepository,
             CacheManager cacheManager,
-            JdbcTemplate jdbc) {
+            JdbcTemplate jdbc,
+            ApplicationEventPublisher eventPublisher) {
         this.inventoryRepository = inventoryRepository;
         this.inventoryTransactionRepository = inventoryTransactionRepository;
         this.cacheManager = cacheManager;
         this.jdbc = jdbc;
+        this.eventPublisher = eventPublisher;
     }
 
     /**
@@ -152,9 +159,15 @@ public class InventoryDeductor {
                     if (amount != null && amount > 0) {
                         inventoryRepository.addQuantity(inventory.getId(), amount, LocalDateTime.now());
                         remaining = inventoryRepository.findQuantityById(inventory.getId());
-                        evictProductCache(inventory.getVariant().getProduct().getId());
+                        ProductVariant variant = inventory.getVariant();
+                        Product product = variant.getProduct();
+                        evictProductCache(product.getId());
                         inventoryTransactionRepository.save(new InventoryTransaction(
                                 inventory, InventoryTransactionType.ORDER_RESTORE, amount, remaining, orderId, null));
+                        if (remaining == amount) {
+                            eventPublisher.publishEvent(new VariantRestockedEvent(
+                                    product.getId(), variant.getId(), product.getName(), variant.getSku()));
+                        }
                     } else {
                         remaining = inventoryRepository.findQuantityById(inventory.getId());
                     }
@@ -206,11 +219,17 @@ public class InventoryDeductor {
         }
         inventoryRepository.addQuantity(inventory.getId(), item.quantity(), LocalDateTime.now());
         int remaining = inventoryRepository.findQuantityById(inventory.getId());
-        evictProductCache(inventory.getVariant().getProduct().getId());
+        ProductVariant variant = inventory.getVariant();
+        Product product = variant.getProduct();
+        evictProductCache(product.getId());
         InventoryTransaction restore = new InventoryTransaction(
                 inventory, InventoryTransactionType.ORDER_RESTORE, item.quantity(), remaining, orderId, null);
         restore.setClaimKey(claimKey);
         inventoryTransactionRepository.save(restore);
+        if (remaining == item.quantity() && item.quantity() > 0) {
+            eventPublisher.publishEvent(new VariantRestockedEvent(
+                    product.getId(), variant.getId(), product.getName(), variant.getSku()));
+        }
         return new InventoryBalanceResponse(item.variantId(), remaining);
     }
 

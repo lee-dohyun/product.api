@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.dh.product.config.HiddenProductAccess;
 import com.dh.product.dto.ReviewDtos.CreateReviewRequest;
 import com.dh.product.dto.ReviewDtos.EligibleReviewItemResponse;
 import com.dh.product.dto.ReviewDtos.ProductReviewPageResponse;
@@ -24,6 +25,8 @@ import com.dh.product.dto.ReviewDtos.ReportReviewRequest;
 import com.dh.product.dto.ReviewDtos.ReportReviewResponse;
 import com.dh.product.dto.ReviewDtos.ReviewResponse;
 import com.dh.product.service.review.ReviewService;
+
+import jakarta.servlet.http.HttpServletRequest;
 
 /**
  * 고객용 상품 리뷰 공개/인증 API (gateway#333).
@@ -36,18 +39,32 @@ public class ReviewController {
     private static final int MAX_PAGE_SIZE = 100;
 
     private final ReviewService reviewService;
+    private final HiddenProductAccess hiddenProductAccess;
 
-    public ReviewController(ReviewService reviewService) {
+    public ReviewController(ReviewService reviewService, HiddenProductAccess hiddenProductAccess) {
         this.reviewService = reviewService;
+        this.hiddenProductAccess = hiddenProductAccess;
     }
 
-    /** 공개: 상품별 VISIBLE 리뷰 목록 및 평점 요약. */
+    /**
+     * 공개: 상품별 VISIBLE 리뷰 목록 및 평점 요약·분포(product.api#177).
+     * 비공개(DRAFT/PAUSED/ARCHIVED) 상품은 비직원에게 404 를 반환해 존재 여부를 숨긴다.
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
     @GetMapping("/api/products/{productId}/reviews")
     public ResponseEntity<ProductReviewPageResponse> listProductReviews(
             @PathVariable Long productId,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size) {
-        ProductReviewPageResponse body = reviewService.getProductReviews(productId, pageRequest(page, size));
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String sort,
+            @RequestParam(required = false) Integer rating,
+            HttpServletRequest request) {
+        hiddenProductAccess.requireVisible(productId, request);
+        ProductReviewPageResponse body = reviewService.getProductReviews(
+                productId, pageRequest(page, size), sort, rating);
         return ResponseEntity.ok()
                 .header("X-Total-Count", String.valueOf(body.totalElements()))
                 .body(body);

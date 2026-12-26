@@ -99,24 +99,21 @@ class MainCacheSerializationTest {
         assertThat(restored).isEqualTo(original);
     }
 
-    /** 배포 직후 옛 Redis 캐시 엔트리(isDemo 필드 없음)가 남아 있어도 예외 없이 false 로 역직렬화된다(gateway#447). */
+    /** 새 버전이 필드를 늘려도 롤링 배포 중의 옛 파드가 읽다가 500 을 내지 않는다(gateway#447). */
     @Test
-    void 상품상세_캐시에_isDemo가_없는_옛_JSON도_false로_역직렬화된다() {
-        String legacyJson = """
-                {"id":9001,"category":{"id":9101,"name":"상의","parentId":9001,"sortOrder":1},
-                 "name":"포스베이직 오버핏 반팔 티셔츠","description":"설명",
-                 "price":22100.00,"stockQuantity":40,"images":[],"options":[],"variants":[],
-                 "createdAt":[2026,8,21,21,0],"updatedAt":[2026,8,21,21,0],
-                 "listPrice":29900.00,"ratingAvg":4.5,"reviewCount":128,
-                 "shippingBadge":"최적 배송","freeShipping":true,"brand":"포스베이직",
-                 "sellerId":1,"sellerName":"포스셀렉트","status":"LIVE"}
-                """;
-
-        ProductResponse restored = (ProductResponse) RedisConfig.productSerializer(mapper)
-                .deserialize(legacyJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    void 캐시값에_모르는_필드가_있어도_읽는다() {
+        ProductResponse restored = (ProductResponse) RedisConfig.productSerializer(mapper).deserialize(
+                "{\"id\":9001,\"isDemo\":true,\"addedLater\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
 
         assertThat(restored.id()).isEqualTo(9001L);
-        assertThat(restored.isDemo()).isFalse();
+        assertThat(restored.isDemo()).isTrue();
+    }
+
+    /** isDemo 가 없는 옛 캐시값과 키가 겹치면 데모가 실제 상품으로 보인다. */
+    @Test
+    void 상품상세_캐시는_옛_키를_읽지_않는다() {
+        assertThat(RedisConfig.keyPrefix(CacheNames.PRODUCT)).isEqualTo("product:v2::");
+        assertThat(RedisConfig.keyPrefix(CacheNames.MAIN_BEST)).isEqualTo("main-best::");
     }
 
     /** 배너 캐시는 List<BannerResponse> 를 담는다 (product.api#37). */

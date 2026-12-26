@@ -87,6 +87,7 @@ public class ProductService {
     // 자사 판매자. V14 가 id=1 로 시드하고 order.api V6 의 order_items.seller_id=1 과 맞춰 둔 값이다
     // (product.api#29). 협력사 포털이 생기기 전까지 등록되는 상품은 전부 여기에 귀속된다.
     private static final Long FIRST_PARTY_SELLER_ID = 1L;
+    private static final int MAX_SEARCH_TOKENS = 8;
 
     private final ProductRepository productRepository;
     private final CategoryRepository categoryRepository;
@@ -138,10 +139,28 @@ public class ProductService {
                 .and(textContains(condition.q(), "name", "brand"))
                 .and(priceBetween(condition.minPrice(), condition.maxPrice()))
                 .and(condition.inStock() ? hasStock() : Specification.unrestricted())
+                .and(freeShippingEquals(condition.freeShipping()))
+                .and(minRatingAtLeast(condition.minRating()))
+                .and(brandEquals(condition.brand()))
                 .and(orderedBy(condition.sort()));
         Page<Product> products = productRepository.findAll(spec, PageRequest.of(page, size));
         // toSummaries 는 입력 순서를 그대로 유지한다.
         return new PageImpl<>(toSummaries(products.getContent()), products.getPageable(), products.getTotalElements());
+    }
+
+    /**
+     * 같은 카테고리의 다른 LIVE 상품을 결정적 순서(리뷰 수·평점·최신 순)로 반환한다(product.api#177).
+     *
+     * @author lee-dohyun
+     * @since 2026-12-25
+     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     */
+    public List<ProductSummaryResponse> getRelatedProducts(Long productId, Long categoryId, int size) {
+        if (categoryId == null || size <= 0) {
+            return List.of();
+        }
+        List<Product> related = productRepository.findRelatedLive(categoryId, productId, PageRequest.of(0, size));
+        return toSummaries(related);
     }
 
     /** 카테고리(하위 포함)·상태 조건. null 은 조건 없음. */
@@ -165,17 +184,53 @@ public class ProductService {
     }
 
     /**
-     * 컬럼 중 하나에 검색어가 들어 있는가(대소문자 무시). 식이 V31 의 트라이그램 인덱스 식
-     * {@code lower(컬럼)} 과 같아야 인덱스를 탄다.
+     * 공백으로 구분된 모든 키워드가 컬럼 중 하나 이상에 들어 있는가(대소문자 무시, 토큰 간 AND, 최대 8토큰).
+     * 식이 V31 의 트라이그램 인덱스 식 {@code lower(컬럼)} 과 같아야 인덱스를 탄다(product.api#177).
      */
     private static Specification<Product> textContains(String q, String... columns) {
         if (q == null || q.isBlank()) {
             return Specification.unrestricted();
         }
-        String pattern = "%" + escapeLike(q.toLowerCase()) + "%";
-        return (root, query, cb) -> cb.or(Arrays.stream(columns)
-                .map(column -> cb.like(cb.lower(root.get(column)), pattern, '\\'))
+        List<String> tokens = Arrays.stream(q.trim().split("\\s+"))
+                .filter(t -> !t.isBlank())
+                .limit(MAX_SEARCH_TOKENS)
+                .map(t -> "%" + escapeLike(t.toLowerCase()) + "%")
+                .toList();
+        if (tokens.isEmpty()) {
+            return Specification.unrestricted();
+        }
+        return (root, query, cb) -> cb.and(tokens.stream()
+                .map(pattern -> cb.or(Arrays.stream(columns)
+                        .map(column -> cb.like(cb.lower(root.get(column)), pattern, '\\'))
+                        .toArray(Predicate[]::new)))
                 .toArray(Predicate[]::new));
+    }
+
+    /** 무료배송 여부 필터(null 이면 조건 없음). */
+    private static Specification<Product> freeShippingEquals(Boolean freeShipping) {
+        if (freeShipping == null) {
+            return Specification.unrestricted();
+        }
+        return (root, query, cb) -> Boolean.TRUE.equals(freeShipping)
+                ? cb.isTrue(root.get("freeShipping"))
+                : cb.isFalse(root.get("freeShipping"));
+    }
+
+    /** 최소 평점 필터(포함, null 이면 조건 없음). 평점이 없는(null) 상품은 제외된다. */
+    private static Specification<Product> minRatingAtLeast(BigDecimal minRating) {
+        if (minRating == null) {
+            return Specification.unrestricted();
+        }
+        return (root, query, cb) -> cb.greaterThanOrEqualTo(root.get("ratingAvg"), minRating);
+    }
+
+    /** 브랜드 대소문자 무시 정확 일치 필터(null/공백이면 조건 없음). */
+    private static Specification<Product> brandEquals(String brand) {
+        if (brand == null || brand.isBlank()) {
+            return Specification.unrestricted();
+        }
+        String normalized = brand.trim().toLowerCase();
+        return (root, query, cb) -> cb.equal(cb.lower(root.get("brand")), normalized);
     }
 
     /**
@@ -240,11 +295,41 @@ public class ProductService {
                     case LATEST -> query.orderBy(newest);
                     case PRICE_ASC -> query.orderBy(cb.asc(priceOf(root, query, cb), Nulls.LAST), newest);
                     case PRICE_DESC -> query.orderBy(cb.desc(priceOf(root, query, cb), Nulls.LAST), newest);
-                    case RATING_DESC -> query.orderBy(cb.desc(root.get("ratingAvg"), Nulls.LAST), newest);
+                    case RATING_DESC -> query.orderBy(
+                            cb.desc(root.get("ratingAvg"), Nulls.LAST),
+                            cb.desc(root.get("reviewCount")),
+                            newest);
+                    case REVIEW_COUNT_DESC -> query.orderBy(
+                            cb.desc(root.get("reviewCount")),
+                            cb.desc(root.get("ratingAvg"), Nulls.LAST),
+                            newest);
+                    case DISCOUNT_DESC -> query.orderBy(
+                            cb.desc(discountRatioOf(root, query, cb), Nulls.LAST),
+                            newest);
                 }
             }
             return cb.conjunction();
         };
+    }
+
+    /**
+     * 정렬용 할인율 {@code (listPrice - repPrice) / listPrice}. 정가가 없거나 0 이하이거나 판매가보다 낮으면 null
+     * (목록 맨 뒤). 분자·분모는 실수({@code Double})로 계산해 정수 나눗셈 절삭을 피한다.
+     */
+    private static Expression<Double> discountRatioOf(
+            Root<Product> product, CriteriaQuery<?> query, CriteriaBuilder cb) {
+        Expression<BigDecimal> repPrice = priceOf(product, query, cb);
+        Expression<BigDecimal> listPrice = product.get("listPrice");
+        Expression<Double> listDouble = listPrice.as(Double.class);
+        Expression<Double> repDouble = repPrice.as(Double.class);
+        Expression<Double> ratio = cb.quot(cb.diff(listDouble, repDouble), listDouble).as(Double.class);
+        return cb.<Double>selectCase()
+                .when(cb.and(
+                        cb.isNotNull(listPrice),
+                        cb.greaterThan(listPrice, BigDecimal.ZERO),
+                        cb.isNotNull(repPrice),
+                        cb.greaterThan(listPrice, repPrice)), ratio)
+                .otherwise(cb.nullLiteral(Double.class));
     }
 
     /** 정렬용 대표가. 활성 SKU 를 조인해 상품별로 묶는다. 활성 SKU 가 없는 상품은 null 이다. */
@@ -317,13 +402,17 @@ public class ProductService {
      * {@code findAllById}는 순서를 보장하지 않으므로 입력 순서를 기준으로 재정렬한다.
      */
     public List<ProductSummaryResponse> getSummariesByIds(List<Long> ids) {
-        if (ids.isEmpty()) {
+        if (ids == null || ids.isEmpty()) {
             return List.of();
         }
-        Map<Long, Product> byId = productRepository.findAllById(ids).stream()
+        List<Long> deduped = ids.stream().filter(Objects::nonNull).distinct().toList();
+        if (deduped.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, Product> byId = productRepository.findAllById(deduped).stream()
                 .collect(Collectors.toMap(Product::getId, p -> p));
         // RAG 답변의 근거로 쓰인다 - 숨김 상품이 섞이면 공개 전 상품이 답변으로 새어 나간다.
-        List<Product> orderedProducts = ids.stream()
+        List<Product> orderedProducts = deduped.stream()
                 .map(byId::get)
                 .filter(Objects::nonNull)
                 .filter(Product::isPubliclyVisible)
@@ -391,7 +480,9 @@ public class ProductService {
         product.setCategory(category);
         product.setName(request.name());
         product.setDescription(request.description());
-        applyDisplayAttributes(product, request.listPrice(), request.ratingAvg(), request.reviewCount(),
+        // ratingAvg/reviewCount 는 ReviewStore.recalculateProductStats() 만 갱신하는 서버 소유 집계값이다.
+        // 생성 시 요청 본문의 값을 무시해 가짜 평점 주입을 막는다(product.api#177).
+        applyDisplayAttributes(product, request.listPrice(),
                 request.shippingBadge(), request.freeShipping(), request.brand());
         // 판매자/노출상태는 생략 가능하다(product.api#29). admin.front 의 상품 등록 폼은 아직 이 두
         // 값을 보내지 않으므로, null 이면 지금까지의 동작(자사 판매 / 즉시 노출)을 그대로 유지한다 -
@@ -425,7 +516,8 @@ public class ProductService {
         product.setCategory(category);
         product.setName(request.name());
         product.setDescription(request.description());
-        applyDisplayAttributes(product, request.listPrice(), request.ratingAvg(), request.reviewCount(),
+        // ratingAvg/reviewCount 는 서버 소유 집계값이므로 수정 요청이 와도 기존 값을 보존한다(product.api#177).
+        applyDisplayAttributes(product, request.listPrice(),
                 request.shippingBadge(), freeShippingFor(id, request.freeShipping()), request.brand());
         // null 은 "안 보냈다"이지 "비우라"가 아니다 - 기존 값을 유지한다(product.api#47 과 같은 이유로,
         // 폼이 채우지 않은 필드가 조용히 초기화되면 안 된다).
@@ -695,11 +787,9 @@ public class ProductService {
                 .orElseThrow(() -> new NoSuchElementException("seller not found: " + id));
     }
 
-    private void applyDisplayAttributes(Product product, BigDecimal listPrice, BigDecimal ratingAvg,
-            Integer reviewCount, String shippingBadge, boolean freeShipping, String brand) {
+    private void applyDisplayAttributes(Product product, BigDecimal listPrice,
+            String shippingBadge, boolean freeShipping, String brand) {
         product.setListPrice(listPrice);
-        product.setRatingAvg(ratingAvg);
-        product.setReviewCount(reviewCount != null ? reviewCount : 0);
         product.setShippingBadge(shippingBadge);
         product.setFreeShipping(freeShipping);
         product.setBrand(brand);

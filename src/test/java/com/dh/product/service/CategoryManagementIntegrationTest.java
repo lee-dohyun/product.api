@@ -307,4 +307,37 @@ class CategoryManagementIntegrationTest {
                 .filteredOn("신상품"::equals)
                 .hasSize(2);
     }
+
+    // ---------------------------------------------------------------
+    // 숨긴 카테고리 — gateway#447
+    // ---------------------------------------------------------------
+
+    @Test
+    @DisplayName("숨긴 카테고리는 하위까지 공개 목록에서 빠지고 관리자 목록에는 남는다")
+    void 숨긴_카테고리는_하위까지_공개_목록에서_빠진다() {
+        Long hidden = create("데모 대분류", null);
+        create("활성 하위", hidden);
+        create("보이는 대분류", null);
+        jdbcTemplate.update("UPDATE categories SET is_active = FALSE WHERE id = ?", hidden);
+
+        assertThat(categoryService.list(channelId)).extracting(CategoryResponse::name).containsExactly("보이는 대분류");
+        assertThat(categoryService.listIncludingHidden(channelId)).hasSize(3);
+    }
+
+    @Test
+    @DisplayName("숨긴 카테고리라도 판매 중 상품이 달리면 상위와 함께 다시 보인다")
+    void 숨긴_카테고리에_판매중_상품이_달리면_다시_보인다() {
+        Long root = create("대분류", null);
+        Long child = create("상품 있는 하위", root);
+        create("상품 없는 하위", root);
+        jdbcTemplate.update("UPDATE categories SET is_active = FALSE");
+        assertThat(categoryService.list(channelId)).isEmpty();
+
+        attachProduct(child);
+        assertThat(categoryService.list(channelId)).extracting(CategoryResponse::name)
+                .containsExactlyInAnyOrder("대분류", "상품 있는 하위");
+
+        jdbcTemplate.update("UPDATE products SET status = 'PAUSED'");
+        assertThat(categoryService.list(channelId)).isEmpty();
+    }
 }
