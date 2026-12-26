@@ -116,7 +116,7 @@ class MemberDataPurgeIntegrationTest {
                 .andExpect(status().isOk());
         mockMvc.perform(put("/api/reviews/{id}", reviewId).header("X-User-Id", OTHER)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"rating\": 1, \"content\": \"남의 리뷰 고치기\"}"))
+                        .content("{\"rating\": 1, \"content\": \"다른 회원의 리뷰를 고치려는 시도\"}"))
                 .andExpect(status().isNotFound());
         mockMvc.perform(delete("/api/reviews/{id}", reviewId).header("X-User-Id", OTHER))
                 .andExpect(status().isNotFound());
