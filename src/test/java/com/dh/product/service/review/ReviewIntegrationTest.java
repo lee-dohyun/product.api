@@ -1,5 +1,6 @@
 package com.dh.product.service.review;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -168,6 +169,39 @@ class ReviewIntegrationTest {
 
     private static String encode(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    @Test
+    @DisplayName("주문 식별자는 작성자 본인 응답에만 담기고 타인·비로그인 응답에서는 null 이다")
+    void orderIdentifiersAreReturnedOnlyToAuthor() throws Exception {
+        given(orderReviewClient.checkEligibility(901L, "owner", productId))
+                .willReturn(new EligibilityCheck(true, 9010L, 901L, productId, null));
+
+        mockMvc.perform(post("/api/products/{id}/reviews", productId)
+                        .header("X-User-Id", "owner")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"orderItemId\":901,\"rating\":5,\"content\":\"좋아요\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.mine").value(true))
+                .andExpect(jsonPath("$.orderId").value(9010))
+                .andExpect(jsonPath("$.orderItemId").value(901));
+
+        mockMvc.perform(get("/api/products/{id}/reviews", productId))
+                .andExpect(jsonPath("$.items[0].mine").value(false))
+                .andExpect(jsonPath("$.items[0].orderId").value(nullValue()))
+                .andExpect(jsonPath("$.items[0].orderItemId").value(nullValue()));
+        mockMvc.perform(get("/api/products/{id}/reviews", productId).header("X-User-Id", "other"))
+                .andExpect(jsonPath("$.items[0].mine").value(false))
+                .andExpect(jsonPath("$.items[0].orderId").value(nullValue()))
+                .andExpect(jsonPath("$.items[0].orderItemId").value(nullValue()));
+
+        mockMvc.perform(get("/api/products/{id}/reviews", productId).header("X-User-Id", "owner"))
+                .andExpect(jsonPath("$.items[0].orderId").value(9010))
+                .andExpect(jsonPath("$.items[0].orderItemId").value(901));
+        mockMvc.perform(get("/api/reviews/me").header("X-User-Id", "owner"))
+                .andExpect(jsonPath("$[0].mine").value(true))
+                .andExpect(jsonPath("$[0].orderId").value(9010))
+                .andExpect(jsonPath("$[0].orderItemId").value(901));
     }
 
     @Test

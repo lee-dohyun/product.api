@@ -79,16 +79,13 @@ public final class ReviewDtos {
                     reportCount, createdAt, updatedAt, 0, false, false, null, null, null, null);
         }
 
-        public static ReviewResponse from(ProductReview r) {
-            return from(r, false, false);
-        }
-
+        /** 주문 식별자({@code orderId}·{@code orderItemId})는 작성자 본인({@code mine})에게만 채운다. */
         public static ReviewResponse from(ProductReview r, boolean helpfulByMe, boolean mine) {
             return new ReviewResponse(
                     r.getId(),
                     r.getProductId(),
-                    r.getOrderId(),
-                    r.getOrderItemId(),
+                    mine ? r.getOrderId() : null,
+                    mine ? r.getOrderItemId() : null,
                     r.getAuthorDisplayName(),
                     r.getRating(),
                     r.getContent(),

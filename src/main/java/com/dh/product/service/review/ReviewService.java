@@ -213,12 +213,12 @@ public class ReviewService {
                 displayName,
                 req.rating().shortValue(),
                 content);
-        return ReviewResponse.from(saved);
+        return ReviewResponse.from(saved, false, true);
     }
 
     public Page<ReviewResponse> getMyReviews(String userId, Pageable pageable) {
         return reviewRepository.findByUserIdOrderByCreatedAtDesc(userId, pageable)
-                .map(ReviewResponse::from);
+                .map(r -> ReviewResponse.from(r, false, true));
     }
 
     public void deleteMyReview(Long reviewId, String userId) {
