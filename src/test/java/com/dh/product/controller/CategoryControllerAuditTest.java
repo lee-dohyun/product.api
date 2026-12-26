@@ -20,6 +20,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.dh.product.config.HiddenProductAccess;
 import com.dh.product.audit.AdminAuditLogger;
 import com.dh.product.config.AdminJwtVerifier;
 import com.dh.product.config.AdminPrincipal;
@@ -44,6 +45,9 @@ class CategoryControllerAuditTest {
 
     @MockitoBean
     private CategoryService categoryService;
+
+    @MockitoBean
+    private HiddenProductAccess hiddenProductAccess;
 
     @MockitoBean
     private AdminAuditLogger adminAuditLogger;
@@ -88,5 +92,24 @@ class CategoryControllerAuditTest {
                 .andExpect(status().isNoContent());
         verify(adminAuditLogger).record(
                 eq(admin), eq("CATEGORY_DELETE"), eq("CATEGORY"), eq("42"), eq("deleted"));
+    }
+
+    /** gateway#447 - 숨긴 카테고리가 든 관리자 응답이 공용 캐시에 남으면 고객에게 그대로 나간다. */
+    @Test
+    void hiddenCategoriesOnlyForProductManagerAndNeverCached() throws Exception {
+        org.mockito.BDDMockito.given(categoryService.list(1L)).willReturn(java.util.List.of());
+        org.mockito.BDDMockito.given(categoryService.listIncludingHidden(1L)).willReturn(java.util.List.of(
+                new com.dh.product.dto.ProductDtos.CategoryResponse(7L, "숨김", null, (short) 1)));
+
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/categories"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.length()").value(0))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", "max-age=300, public"));
+
+        org.mockito.BDDMockito.given(hiddenProductAccess.canSeeHidden(org.mockito.ArgumentMatchers.any())).willReturn(true);
+        mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/categories"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$[0].name").value("숨김"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", "no-store"));
     }
 }

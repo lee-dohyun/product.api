@@ -48,8 +48,18 @@ public class CategoryService {
         this.productRepository = productRepository;
     }
 
+    /** 고객에게 보이는 카테고리만(gateway#447). */
     @Transactional(readOnly = true)
     public List<CategoryResponse> list(Long channelId) {
+        return CategoryVisibility.visible(categoryRepository.findByChannelIdOrderBySortOrderAscIdAsc(channelId),
+                productRepository.findCategoryIdsWithLiveProduct()).stream()
+                .map(CategoryService::toResponse)
+                .toList();
+    }
+
+    /** 숨긴 것까지 전부. 상품 관리 권한이 확인된 요청에만 쓴다. */
+    @Transactional(readOnly = true)
+    public List<CategoryResponse> listIncludingHidden(Long channelId) {
         return categoryRepository.findByChannelIdOrderBySortOrderAscIdAsc(channelId).stream()
                 .map(CategoryService::toResponse)
                 .toList();

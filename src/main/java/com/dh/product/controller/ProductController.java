@@ -69,7 +69,8 @@ public class ProductController {
      * 임시저장·검수 중·판매중지 상품까지 전부 준다.
      *
      * <p>{@code sort}(latest 기본·price_asc·price_desc·rating_desc), {@code minPrice}·{@code maxPrice}(대표가, 포함),
-     * {@code inStock=true}(재고 있는 상품만)로 좁힌다(gateway#413). {@code q} 는 상품명·브랜드 검색이다. 잘못된 값은 400.
+     * {@code inStock=true}(재고 있는 상품만), {@code excludeDemo=true}(데모 시드 상품 제외, gateway#447)로 좁힌다(gateway#413).
+     * {@code q} 는 상품명·브랜드 검색이다. 잘못된 값은 400.
      *
      * <p>한 쪽만 돌려주고, 조건에 맞는 전체 개수를 {@code X-Total-Count} 헤더에
      * 싣는다(product.api#107). {@code page}·{@code size} 를 생략하면 기본값({@code page=0, size=20})을
@@ -86,11 +87,12 @@ public class ProductController {
             @RequestParam(required = false) Boolean freeShipping,
             @RequestParam(required = false) BigDecimal minRating,
             @RequestParam(required = false) String brand,
+            @RequestParam(defaultValue = "false") boolean excludeDemo,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size,
             HttpServletRequest request) {
         ProductListCondition condition = condition(
-                categoryId, q, sort, minPrice, maxPrice, inStock, freeShipping, minRating, brand);
+                categoryId, q, sort, minPrice, maxPrice, inStock, freeShipping, minRating, brand, excludeDemo);
         boolean includeHidden = hiddenProductAccess.canSeeHidden(request);
         PageRequest paging = paging(page, size);
         return withTotalCount(productService.listProductsPage(
@@ -99,7 +101,8 @@ public class ProductController {
 
     /** 모르는 정렬값, 음수 가격, 하한이 상한보다 큰 범위, 0~5 밖 최소 평점은 400. */
     private static ProductListCondition condition(Long categoryId, String q, String sort, Long minPrice,
-            Long maxPrice, boolean inStock, Boolean freeShipping, BigDecimal minRating, String brand) {
+            Long maxPrice, boolean inStock, Boolean freeShipping, BigDecimal minRating, String brand,
+            boolean excludeDemo) {
         ProductSort productSort = sort == null || sort.isBlank() ? ProductSort.LATEST
                 : ProductSort.fromParam(sort).orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
                         "sort must be one of latest, price_asc, price_desc, rating_desc, review_count_desc, discount_desc"));
@@ -114,7 +117,8 @@ public class ProductController {
         }
         String normalizedBrand = brand != null && !brand.isBlank() ? brand.trim() : null;
         return new ProductListCondition(
-                categoryId, q, minPrice, maxPrice, inStock, productSort, freeShipping, minRating, normalizedBrand);
+                categoryId, q, minPrice, maxPrice, inStock, productSort, freeShipping, minRating, normalizedBrand,
+                excludeDemo);
     }
 
     /** 생략하면 기본값, 범위를 벗어나면 400. */

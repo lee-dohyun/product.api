@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.dh.product.config.HiddenProductAccess;
 import com.dh.product.audit.AdminAuditLogger;
 import com.dh.product.config.AdminAuthInterceptor;
 import com.dh.product.config.AdminPrincipal;
@@ -43,10 +44,13 @@ public class CategoryController {
 
     private final CategoryService categoryService;
     private final AdminAuditLogger adminAuditLogger;
+    private final HiddenProductAccess hiddenProductAccess;
 
-    public CategoryController(CategoryService categoryService, AdminAuditLogger adminAuditLogger) {
+    public CategoryController(CategoryService categoryService, AdminAuditLogger adminAuditLogger,
+            HiddenProductAccess hiddenProductAccess) {
         this.categoryService = categoryService;
         this.adminAuditLogger = adminAuditLogger;
+        this.hiddenProductAccess = hiddenProductAccess;
     }
 
     // posselect-shell Header 위젯이 브라우저에서 직접 호출한다 — 카테고리는 자주 안 바뀌므로
@@ -56,9 +60,17 @@ public class CategoryController {
     //
     // 이 5분 캐시 때문에 관리자가 방금 고친 순서가 헤더에 바로 안 보일 수 있다. 정상 동작이다 -
     // 짧은 TTL 을 없애면 페이지 로드마다 이 API 를 때리게 되므로 그대로 둔다.
+    //
+    // PRODUCT_MANAGER 토큰을 실어 보내면 숨긴 카테고리까지 준다(gateway#447). 공용 캐시에 남으면 안 되므로 no-store.
     @GetMapping
     public ResponseEntity<List<CategoryResponse>> list(
-            @RequestHeader(value = "X-Channel", defaultValue = "1") Long channelId) {
+            @RequestHeader(value = "X-Channel", defaultValue = "1") Long channelId,
+            HttpServletRequest request) {
+        if (hiddenProductAccess.canSeeHidden(request)) {
+            return ResponseEntity.ok()
+                    .cacheControl(CacheControl.noStore())
+                    .body(categoryService.listIncludingHidden(channelId));
+        }
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.maxAge(5, TimeUnit.MINUTES).cachePublic())
                 .body(categoryService.list(channelId));

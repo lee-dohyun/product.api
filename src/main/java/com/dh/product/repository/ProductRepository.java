@@ -111,4 +111,8 @@ public interface ProductRepository extends JpaRepository<Product, Long>, JpaSpec
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select p from Product p where p.id = :id")
     Optional<Product> findByIdForUpdate(@Param("id") Long id);
+
+    /** 판매 중 상품이 하나라도 직접 달린 카테고리 id(gateway#447). */
+    @Query("SELECT DISTINCT p.category.id FROM Product p WHERE p.status = com.dh.product.domain.ProductStatus.LIVE")
+    List<Long> findCategoryIdsWithLiveProduct();
 }

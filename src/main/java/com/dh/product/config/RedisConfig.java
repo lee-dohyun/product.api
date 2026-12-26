@@ -19,6 +19,7 @@ import org.springframework.data.redis.serializer.StringRedisSerializer;
 import com.dh.product.dto.BannerDtos.BannerResponse;
 import com.dh.product.dto.ProductDtos.ProductResponse;
 import com.dh.product.dto.ProductDtos.ProductSummaryResponse;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -49,9 +50,23 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 @Configuration
 public class RedisConfig {
 
-    /** 캐시 값 직렬화에 쓰는 ObjectMapper. 테스트가 같은 설정을 재현할 수 있게 여기서 만든다. */
+    /**
+     * 캐시 값 직렬화에 쓰는 ObjectMapper. 테스트가 같은 설정을 재현할 수 있게 여기서 만든다.
+     *
+     * <p>모르는 필드는 무시한다. 응답 필드를 늘린 새 파드가 쓴 값을 롤링 배포 중의 옛 파드가 읽어도
+     * 500 이 나지 않게 하려는 것이다(gateway#447).
+     */
     public static ObjectMapper cacheObjectMapper() {
-        return new ObjectMapper().registerModule(new JavaTimeModule());
+        return new ObjectMapper().registerModule(new JavaTimeModule())
+                .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+    }
+
+    /**
+     * Redis 키 접두사. 상품 상세만 {@code product:v2::} 다 - isDemo 가 없는 옛 값을 새 코드가 읽어 데모를 실제
+     * 상품으로 표시하거나, 모르는 필드에 실패하는 옛 코드가 새 값을 읽는 일을 막으려고 옛 키와 나눴다(gateway#447).
+     */
+    public static String keyPrefix(String cacheName) {
+        return CacheNames.PRODUCT.equals(cacheName) ? cacheName + ":v2::" : cacheName + "::";
     }
 
     /** 단일 상품 상세({@code product} 캐시)용. */
@@ -129,6 +144,7 @@ public class RedisConfig {
     private RedisCacheConfiguration baseConfig(CacheSpec spec) {
         return RedisCacheConfiguration.defaultCacheConfig()
                 .entryTtl(spec.ttl())
+                .computePrefixWith(RedisConfig::keyPrefix)
                 .disableCachingNullValues()
                 .serializeKeysWith(RedisSerializationContext.SerializationPair.fromSerializer(new StringRedisSerializer()))
                 .serializeValuesWith(RedisSerializationContext.SerializationPair.fromSerializer(spec.serializer()));

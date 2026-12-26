@@ -85,6 +85,10 @@ public class Product {
     @Column(nullable = false, length = 20)
     private ProductStatus status;
 
+    // 데모 시드 여부(V8, gateway#447). 새로 등록하는 상품은 기본값 false 다.
+    @Column(name = "is_demo", nullable = false)
+    private boolean demo = false;
+
     @OneToMany(mappedBy = "product", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     @OrderBy("sortOrder ASC")
     private List<ProductImage> images = new ArrayList<>();
