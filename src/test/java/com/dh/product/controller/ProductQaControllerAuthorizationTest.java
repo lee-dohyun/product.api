@@ -37,6 +37,9 @@ class ProductQaControllerAuthorizationTest {
     private MockMvc mockMvc;
 
     @MockitoBean
+    private com.dh.product.config.HiddenProductAccess hiddenProductAccess;
+
+    @MockitoBean
     private ProductQaService productQaService;
 
     @MockitoBean

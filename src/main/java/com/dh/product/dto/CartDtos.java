@@ -31,7 +31,8 @@ public class CartDtos {
             String thumbnailUrl,
             String optionSummary,
             Integer stockQuantity,
-            boolean available) {
+            boolean available,
+            boolean isDemo) {
 
         public CartItemResponse(
                 Long variantId,
@@ -40,7 +41,7 @@ public class CartDtos {
                 BigDecimal price,
                 Integer quantity,
                 String thumbnailUrl) {
-            this(variantId, productId, name, price, quantity, thumbnailUrl, null, 0, true);
+            this(variantId, productId, name, price, quantity, thumbnailUrl, null, 0, true, false);
         }
     }
 

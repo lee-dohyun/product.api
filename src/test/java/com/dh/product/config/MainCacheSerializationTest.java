@@ -87,11 +87,33 @@ class MainCacheSerializationTest {
                 "포스베이직 오버핏 반팔 티셔츠", "설명",
                 new BigDecimal("22100.00"), 40, List.of(), List.of(), List.of(), now, now,
                 new BigDecimal("29900.00"), new BigDecimal("4.5"), 128, "최적 배송", true, "포스베이직",
-                1L, "포스셀렉트", "LIVE");
+                1L, "포스셀렉트", "LIVE", true);
 
-        ProductResponse restored = roundTrip(RedisConfig.productSerializer(mapper), original);
+        RedisSerializer<Object> serializer = RedisConfig.productSerializer(mapper);
+        byte[] bytes = serializer.serialize(original);
+        String json = new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(json).contains("\"isDemo\":true");
+
+        ProductResponse restored = (ProductResponse) serializer.deserialize(bytes);
 
         assertThat(restored).isEqualTo(original);
+    }
+
+    /** 새 버전이 필드를 늘려도 롤링 배포 중의 옛 파드가 읽다가 500 을 내지 않는다(gateway#447). */
+    @Test
+    void 캐시값에_모르는_필드가_있어도_읽는다() {
+        ProductResponse restored = (ProductResponse) RedisConfig.productSerializer(mapper).deserialize(
+                "{\"id\":9001,\"isDemo\":true,\"addedLater\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        assertThat(restored.id()).isEqualTo(9001L);
+        assertThat(restored.isDemo()).isTrue();
+    }
+
+    /** isDemo 가 없는 옛 캐시값과 키가 겹치면 데모가 실제 상품으로 보인다. */
+    @Test
+    void 상품상세_캐시는_옛_키를_읽지_않는다() {
+        assertThat(RedisConfig.keyPrefix(CacheNames.PRODUCT)).isEqualTo("product:v2::");
+        assertThat(RedisConfig.keyPrefix(CacheNames.MAIN_BEST)).isEqualTo("main-best::");
     }
 
     /** 배너 캐시는 List<BannerResponse> 를 담는다 (product.api#37). */

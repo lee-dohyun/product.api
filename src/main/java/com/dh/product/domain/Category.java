@@ -43,4 +43,8 @@ public class Category {
     // 그 행이 힙 끝으로 밀려 헤더 메뉴 순서가 뒤바뀌었다(V18 주석에 실측 근거).
     @Column(name = "sort_order", nullable = false)
     private Short sortOrder = 0;
+
+    // false 면 고객 화면에서 숨긴다. 단 판매 중 상품이 달려 있으면 보인다(CategoryVisibility, gateway#447).
+    @Column(name = "is_active", nullable = false)
+    private boolean active = true;
 }
