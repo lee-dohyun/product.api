@@ -6,6 +6,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.TreeMap;
+import java.util.function.Function;
 import java.util.stream.IntStream;
 
 import org.slf4j.Logger;
@@ -89,11 +91,13 @@ public class InventoryDeductor {
         }
         // 행 잠금을 항상 variantId 순으로 잡는다. 요청 순서대로 잡으면 같은 두 상품을 반대 순서로 담은
         // 주문끼리 서로의 잠금을 기다리다 교착으로 한쪽이 죽는다. 응답은 요청 순서를 유지한다.
-        InventoryBalanceResponse[] balances = new InventoryBalanceResponse[items.size()];
-        IntStream.range(0, items.size()).boxed()
-                .sorted(Comparator.comparing(i -> items.get(i).variantId()))
-                .forEach(i -> balances[i] = deductAtomically(items.get(i), orderId));
-        return List.of(balances);
+        // 같은 옵션이 여러 줄이면 합쳐서 한 번에 뺀다(#175) - 장부는 주문·재고당 차감 1행(V24)이라 줄마다 저장하면
+        // 둘째 줄이 유니크 인덱스에 걸려 주문 전체의 차감이 롤백된다.
+        Map<Long, InventoryBalanceResponse> balances = new HashMap<>();
+        mergeByVariant(items, DeductItem::variantId, DeductItem::quantity)
+                .forEach((variantId, quantity) -> balances.put(variantId,
+                        deductAtomically(new DeductItem(variantId, quantity), orderId)));
+        return items.stream().map(item -> balances.get(item.variantId())).toList();
     }
 
     /**
@@ -187,12 +191,13 @@ public class InventoryDeductor {
     @Transactional
     public List<InventoryBalanceResponse> restorePartialOnce(Long orderId, String claimKey,
             List<PartialRestoreItem> items) {
-        InventoryBalanceResponse[] balances = new InventoryBalanceResponse[items.size()];
         // 차감과 같은 이유로 잠금 순서를 variantId 순으로 고정한다(교착 방지). 응답은 요청 순서.
-        IntStream.range(0, items.size()).boxed()
-                .sorted(Comparator.comparing(i -> items.get(i).variantId()))
-                .forEach(i -> balances[i] = restorePartialLine(orderId, claimKey, items.get(i)));
-        return List.of(balances);
+        // 같은 옵션이 여러 줄이면 합친다(#175) - 줄마다 처리하면 둘째 줄이 "이미 처리한 클레임"으로 건너뛰어진다.
+        Map<Long, InventoryBalanceResponse> balances = new HashMap<>();
+        mergeByVariant(items, PartialRestoreItem::variantId, PartialRestoreItem::quantity)
+                .forEach((variantId, quantity) -> balances.put(variantId,
+                        restorePartialLine(orderId, claimKey, new PartialRestoreItem(variantId, quantity))));
+        return items.stream().map(item -> balances.get(item.variantId())).toList();
     }
 
     private InventoryBalanceResponse restorePartialLine(Long orderId, String claimKey, PartialRestoreItem item) {
@@ -240,34 +245,51 @@ public class InventoryDeductor {
      */
     @Transactional
     public List<InventoryBalanceResponse> deductForClaimOnce(Long orderId, String claimKey, List<DeductItem> items) {
-        InventoryBalanceResponse[] balances = new InventoryBalanceResponse[items.size()];
-        IntStream.range(0, items.size()).boxed()
-                .sorted(Comparator.comparing(i -> items.get(i).variantId()))
-                .forEach(i -> {
-                    DeductItem item = items.get(i);
-                    Inventory inventory = getOrThrow(item.variantId());
-                    Integer already = jdbc.queryForObject("""
-                            SELECT count(*) FROM inventory_transactions
-                             WHERE claim_key = ? AND inventory_id = ? AND type = 'EXCHANGE_DEDUCT'
-                            """, Integer.class, claimKey, inventory.getId());
-                    if (already != null && already > 0) {
-                        balances[i] = new InventoryBalanceResponse(item.variantId(),
-                                inventoryRepository.findQuantityById(inventory.getId()));
-                        return;
-                    }
-                    if (inventoryRepository.deductIfEnough(inventory.getId(), item.quantity(), LocalDateTime.now()) == 0) {
-                        throw new IllegalStateException(
-                                "재고가 부족합니다: variantId=" + item.variantId() + ", 요청=" + item.quantity());
-                    }
-                    int remaining = inventoryRepository.findQuantityById(inventory.getId());
-                    evictProductCache(inventory.getVariant().getProduct().getId());
-                    InventoryTransaction tx = new InventoryTransaction(
-                            inventory, InventoryTransactionType.EXCHANGE_DEDUCT, -item.quantity(), remaining, orderId, null);
-                    tx.setClaimKey(claimKey);
-                    inventoryTransactionRepository.save(tx);
-                    balances[i] = new InventoryBalanceResponse(item.variantId(), remaining);
-                });
-        return List.of(balances);
+        // 부분 복원과 같은 이유로 같은 옵션을 합친다(#175) - 두 품목을 같은 옵션으로 교환하는 신청이 여기로 온다.
+        Map<Long, InventoryBalanceResponse> balances = new HashMap<>();
+        mergeByVariant(items, DeductItem::variantId, DeductItem::quantity)
+                .forEach((variantId, quantity) -> balances.put(variantId,
+                        deductForClaimLine(orderId, claimKey, new DeductItem(variantId, quantity))));
+        return items.stream().map(item -> balances.get(item.variantId())).toList();
+    }
+
+    private InventoryBalanceResponse deductForClaimLine(Long orderId, String claimKey, DeductItem item) {
+        Inventory inventory = getOrThrow(item.variantId());
+        Integer already = jdbc.queryForObject("""
+                SELECT count(*) FROM inventory_transactions
+                 WHERE claim_key = ? AND inventory_id = ? AND type = 'EXCHANGE_DEDUCT'
+                """, Integer.class, claimKey, inventory.getId());
+        if (already != null && already > 0) {
+            return new InventoryBalanceResponse(item.variantId(), inventoryRepository.findQuantityById(inventory.getId()));
+        }
+        if (inventoryRepository.deductIfEnough(inventory.getId(), item.quantity(), LocalDateTime.now()) == 0) {
+            throw new IllegalStateException(
+                    "재고가 부족합니다: variantId=" + item.variantId() + ", 요청=" + item.quantity());
+        }
+        int remaining = inventoryRepository.findQuantityById(inventory.getId());
+        evictProductCache(inventory.getVariant().getProduct().getId());
+        InventoryTransaction tx = new InventoryTransaction(
+                inventory, InventoryTransactionType.EXCHANGE_DEDUCT, -item.quantity(), remaining, orderId, null);
+        tx.setClaimKey(claimKey);
+        inventoryTransactionRepository.save(tx);
+        return new InventoryBalanceResponse(item.variantId(), remaining);
+    }
+
+    /**
+     * 같은 옵션의 수량을 합친다. TreeMap 이라 순회가 variantId 순이고, 그대로 행 잠금 순서가 된다. 합이 int 를 넘으면
+     * 음수로 뒤집혀 재고를 늘리게 되므로 addExact 로 실패시킨다.
+     */
+    private static <T> TreeMap<Long, Integer> mergeByVariant(
+            List<T> items, Function<T, Long> variantId, Function<T, Integer> quantity) {
+        TreeMap<Long, Integer> merged = new TreeMap<>();
+        items.forEach(item -> merged.merge(variantId.apply(item), quantity.apply(item), Math::addExact));
+        return merged;
+    }
+
+    /** 되돌려지지 않은 차감이 커밋돼 있는가 - 유니크 충돌을 "이미 처리됨"으로 바꾸기 전에 확인한다(#175). */
+    @Transactional(readOnly = true)
+    public boolean hasActiveDeduct(Long orderId) {
+        return inventoryTransactionRepository.existsActiveDeduct(orderId);
     }
 
     /** 차감 없이 요청 항목들의 현재 잔고만 조회한다 - 이미 처리된 주문에 응답할 때 쓴다. */
