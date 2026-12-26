@@ -16,9 +16,12 @@ import org.springframework.web.bind.annotation.RestController;
 import com.dh.product.config.AdminAuthInterceptor;
 import com.dh.product.config.AdminPrincipal;
 import com.dh.product.dto.ReviewDtos.AdminReviewResponse;
+import com.dh.product.dto.ReviewDtos.ReviewReplyRequest;
 import com.dh.product.dto.ReviewDtos.UpdateReviewVisibilityRequest;
 import com.dh.product.service.review.ReviewService;
 
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import jakarta.servlet.http.HttpServletRequest;
 
 /**
@@ -62,5 +65,24 @@ public class AdminReviewController {
         String status = request != null ? request.status() : null;
         String reason = request != null ? request.reason() : null;
         return ResponseEntity.ok(reviewService.updateVisibility(reviewId, status, reason, admin));
+    }
+
+    @PutMapping("/{reviewId}/reply")
+    public ResponseEntity<AdminReviewResponse> upsertReply(
+            @PathVariable Long reviewId,
+            @RequestBody(required = false) ReviewReplyRequest request,
+            HttpServletRequest httpRequest) {
+        AdminPrincipal admin = (AdminPrincipal) httpRequest.getAttribute(AdminAuthInterceptor.PRINCIPAL_ATTRIBUTE);
+        String content = request != null ? request.content() : null;
+        return ResponseEntity.ok(reviewService.upsertAdminReply(reviewId, content, admin));
+    }
+
+    @DeleteMapping("/{reviewId}/reply")
+    public ResponseEntity<Void> deleteReply(
+            @PathVariable Long reviewId,
+            HttpServletRequest httpRequest) {
+        AdminPrincipal admin = (AdminPrincipal) httpRequest.getAttribute(AdminAuthInterceptor.PRINCIPAL_ATTRIBUTE);
+        reviewService.deleteAdminReply(reviewId, admin);
+        return ResponseEntity.noContent().build();
     }
 }

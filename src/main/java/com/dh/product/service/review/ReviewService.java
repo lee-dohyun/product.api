@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -13,16 +14,21 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 
 import com.dh.product.config.AdminPrincipal;
+import com.dh.product.config.PartnerPrincipal;
 import com.dh.product.domain.Product;
 import com.dh.product.domain.ProductReview;
 import com.dh.product.domain.ReviewStatus;
 import com.dh.product.dto.ReviewDtos.AdminReviewResponse;
 import com.dh.product.dto.ReviewDtos.CreateReviewRequest;
 import com.dh.product.dto.ReviewDtos.EligibleReviewItemResponse;
+import com.dh.product.dto.ReviewDtos.HelpfulVoteResponse;
+import com.dh.product.dto.ReviewDtos.PartnerReviewResponse;
 import com.dh.product.dto.ReviewDtos.ProductReviewPageResponse;
 import com.dh.product.dto.ReviewDtos.ReportReviewResponse;
 import com.dh.product.dto.ReviewDtos.ReviewResponse;
+import com.dh.product.dto.ReviewDtos.UpdateReviewRequest;
 import com.dh.product.repository.ProductRepository;
+import com.dh.product.repository.ProductReviewHelpfulVoteRepository;
 import com.dh.product.repository.ProductReviewRepository;
 import com.dh.product.repository.ProductReviewRepository.RatingCountRow;
 import com.dh.product.service.review.OrderReviewClient.EligibilityCheck;
@@ -39,39 +45,45 @@ import com.dh.product.service.review.OrderReviewClient.EligibleOrderItem;
 public class ReviewService {
 
     private static final int MAX_CONTENT_LENGTH = 2000;
+    private static final int MIN_EDIT_CONTENT_LENGTH = 10;
     private static final int MAX_REASON_LENGTH = 255;
     private static final int MAX_AUTHOR_NAME_LENGTH = 64;
 
     private final ProductRepository productRepository;
     private final ProductReviewRepository reviewRepository;
+    private final ProductReviewHelpfulVoteRepository helpfulVoteRepository;
     private final OrderReviewClient orderReviewClient;
     private final ReviewStore reviewStore;
 
     public ReviewService(
             ProductRepository productRepository,
             ProductReviewRepository reviewRepository,
+            ProductReviewHelpfulVoteRepository helpfulVoteRepository,
             OrderReviewClient orderReviewClient,
             ReviewStore reviewStore) {
         this.productRepository = productRepository;
         this.reviewRepository = reviewRepository;
+        this.helpfulVoteRepository = helpfulVoteRepository;
         this.orderReviewClient = orderReviewClient;
         this.reviewStore = reviewStore;
     }
 
     public ProductReviewPageResponse getProductReviews(Long productId, Pageable pageable) {
-        return getProductReviews(productId, pageable, null, null);
+        return getProductReviews(productId, pageable, null, null, null);
+    }
+
+    public ProductReviewPageResponse getProductReviews(
+            Long productId, Pageable pageable, String sortParam, Integer ratingFilter) {
+        return getProductReviews(productId, pageable, sortParam, ratingFilter, null);
     }
 
     /**
      * 상품별 VISIBLE 리뷰를 정렬({@code latest}, {@code rating_desc}, {@code rating_asc}) 및 별점(1~5)으로
-     * 조회하고, 필터와 무관한 전체 별점 분포({@code ratingCounts})를 함께 돌려준다(product.api#177).
-     *
-     * @author lee-dohyun
-     * @since 2026-12-25
-     * @see <a href="https://github.com/lee-dohyun/product.api/issues/177">product.api#177</a>
+     * 조회하고, 필터와 무관한 전체 별점 분포({@code ratingCounts})와 호출자 기준 {@code mine}/{@code helpfulByMe} 를
+     * 함께 돌려준다(product.api#177, gateway#465).
      */
     public ProductReviewPageResponse getProductReviews(
-            Long productId, Pageable pageable, String sortParam, Integer ratingFilter) {
+            Long productId, Pageable pageable, String sortParam, Integer ratingFilter, String callerUserId) {
         if (ratingFilter != null && (ratingFilter < 1 || ratingFilter > 5)) {
             throw new InvalidReviewRequestException("별점 필터는 1에서 5 사이의 정수여야 합니다.");
         }
@@ -97,8 +109,19 @@ public class ReviewService {
             }
         }
 
+        String normalizedCaller = callerUserId != null && !callerUserId.isBlank() ? callerUserId.trim() : null;
+        Set<Long> votedIds = Set.of();
+        if (normalizedCaller != null && !page.getContent().isEmpty()) {
+            List<Long> reviewIds = page.getContent().stream().map(ProductReview::getId).toList();
+            votedIds = helpfulVoteRepository.findVotedReviewIds(normalizedCaller, reviewIds);
+        }
+        final Set<Long> voted = votedIds;
+
         List<ReviewResponse> items = page.getContent().stream()
-                .map(ReviewResponse::from)
+                .map(r -> ReviewResponse.from(
+                        r,
+                        voted.contains(r.getId()),
+                        normalizedCaller != null && normalizedCaller.equals(r.getUserId())))
                 .toList();
         return new ProductReviewPageResponse(
                 productId,
@@ -200,6 +223,96 @@ public class ReviewService {
 
     public void deleteMyReview(Long reviewId, String userId) {
         reviewStore.deleteByOwnerAndRecalculate(reviewId, userId);
+    }
+
+    public ReviewResponse updateMyReview(Long reviewId, String userId, UpdateReviewRequest req) {
+        if (req == null) {
+            throw new InvalidReviewRequestException("리뷰 수정 요청 본문이 비어 있습니다.");
+        }
+        if (req.rating() == null || req.rating() < 1 || req.rating() > 5) {
+            throw new InvalidReviewRequestException("별점은 1에서 5 사이의 정수여야 합니다.");
+        }
+        String content = req.content() == null ? "" : req.content().trim();
+        if (content.length() < MIN_EDIT_CONTENT_LENGTH) {
+            throw new InvalidReviewRequestException(
+                    "리뷰 내용은 " + MIN_EDIT_CONTENT_LENGTH + "자 이상 입력해 주세요.");
+        }
+        if (content.length() > MAX_CONTENT_LENGTH) {
+            throw new InvalidReviewRequestException("리뷰 내용은 " + MAX_CONTENT_LENGTH + "자를 초과할 수 없습니다.");
+        }
+        ProductReview updated = reviewStore.updateByOwnerAndRecalculate(
+                reviewId, userId, req.rating().shortValue(), content);
+        return ReviewResponse.from(updated, false, true);
+    }
+
+    public HelpfulVoteResponse voteHelpful(Long reviewId, String userId) {
+        return reviewStore.voteHelpfulIdempotently(reviewId, userId);
+    }
+
+    public HelpfulVoteResponse unvoteHelpful(Long reviewId, String userId) {
+        return reviewStore.unvoteHelpfulIdempotently(reviewId, userId);
+    }
+
+    public AdminReviewResponse upsertAdminReply(Long reviewId, String rawContent, AdminPrincipal admin) {
+        String content = validateReplyContent(rawContent);
+        return AdminReviewResponse.from(reviewStore.upsertAdminReply(reviewId, content, admin));
+    }
+
+    public void deleteAdminReply(Long reviewId, AdminPrincipal admin) {
+        reviewStore.deleteAdminReply(reviewId, admin);
+    }
+
+    public Page<PartnerReviewResponse> listPartnerReviews(
+            Long sellerId, Long productId, Boolean replied, Pageable pageable) {
+        Page<ProductReview> page = reviewRepository.findForPartner(sellerId, productId, replied, pageable);
+        Set<Long> productIds = page.getContent().stream()
+                .map(ProductReview::getProductId)
+                .collect(Collectors.toSet());
+        Map<Long, String> names = productIds.isEmpty()
+                ? Map.of()
+                : productRepository.findAllById(productIds).stream()
+                        .collect(Collectors.toMap(Product::getId, Product::getName));
+        return page.map(r -> toPartnerResponse(r, names.getOrDefault(r.getProductId(), "")));
+    }
+
+    public PartnerReviewResponse upsertPartnerReply(Long reviewId, String rawContent, PartnerPrincipal partner) {
+        String content = validateReplyContent(rawContent);
+        ProductReview saved = reviewStore.upsertPartnerReply(reviewId, content, partner);
+        String productName = productRepository.findById(saved.getProductId())
+                .map(Product::getName)
+                .orElse("");
+        return toPartnerResponse(saved, productName);
+    }
+
+    public void deletePartnerReply(Long reviewId, PartnerPrincipal partner) {
+        reviewStore.deletePartnerReply(reviewId, partner);
+    }
+
+    private static String validateReplyContent(String rawContent) {
+        String content = rawContent == null ? "" : rawContent.trim();
+        if (content.isEmpty()) {
+            throw new InvalidReviewRequestException("답글 내용을 입력해 주세요.");
+        }
+        if (content.length() > MAX_CONTENT_LENGTH) {
+            throw new InvalidReviewRequestException("답글 내용은 " + MAX_CONTENT_LENGTH + "자를 초과할 수 없습니다.");
+        }
+        return content;
+    }
+
+    private static PartnerReviewResponse toPartnerResponse(ProductReview r, String productName) {
+        return new PartnerReviewResponse(
+                r.getId(),
+                r.getProductId(),
+                productName,
+                r.getAuthorDisplayName(),
+                r.getRating(),
+                r.getContent(),
+                r.getHelpfulCount(),
+                r.getReplyContent(),
+                r.getReplyAuthorType(),
+                r.getRepliedAt(),
+                r.getReplyUpdatedAt(),
+                r.getCreatedAt());
     }
 
     public ReportReviewResponse reportReview(Long reviewId, String reporterSub, String rawReason) {

@@ -149,15 +149,28 @@ public class ProductController {
     public ResponseEntity<List<ProductManagementSummary>> manage(
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String q,
+            @RequestParam(required = false) String stockFilter,
+            @RequestParam(defaultValue = "5") int lowStockThreshold,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer size,
             HttpServletRequest request) {
         if (!hiddenProductAccess.canSeeHidden(request)) {
             throw new NoSuchElementException("not found");
         }
+        if (lowStockThreshold < 1 || lowStockThreshold > 100) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "lowStockThreshold must be between 1 and 100");
+        }
+        if (stockFilter != null && !stockFilter.isBlank()
+                && !List.of("OUT_OF_STOCK", "LOW_STOCK", "LOW_OR_OUT", "IN_STOCK")
+                        .contains(stockFilter.trim().toUpperCase())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "stockFilter must be one of OUT_OF_STOCK, LOW_STOCK, LOW_OR_OUT, IN_STOCK");
+        }
         PageRequest paging = paging(page, size);
         return withTotalCount(productService.listForManagement(
-                status != null ? ProductStatus.valueOf(status) : null, q,
+                status != null && !status.isBlank() ? ProductStatus.valueOf(status) : null,
+                q, stockFilter, lowStockThreshold,
                 paging.getPageNumber(), paging.getPageSize()));
     }
 

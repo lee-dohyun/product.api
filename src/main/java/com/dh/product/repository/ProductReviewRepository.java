@@ -73,6 +73,23 @@ public interface ProductReviewRepository extends JpaRepository<ProductReview, Lo
             @Param("reportedOnly") boolean reportedOnly,
             Pageable pageable);
 
+    @Query("""
+            select r from ProductReview r, Product p
+            where r.productId = p.id
+              and p.seller.id = :sellerId
+              and r.status = com.dh.product.domain.ReviewStatus.VISIBLE
+              and (:productId is null or r.productId = :productId)
+              and (:replied is null
+                   or (:replied = true and r.replyContent is not null)
+                   or (:replied = false and r.replyContent is null))
+            order by r.createdAt desc, r.id desc
+            """)
+    Page<ProductReview> findForPartner(
+            @Param("sellerId") Long sellerId,
+            @Param("productId") Long productId,
+            @Param("replied") Boolean replied,
+            Pageable pageable);
+
     interface ReviewStatsRow {
         long getReviewCount();
 

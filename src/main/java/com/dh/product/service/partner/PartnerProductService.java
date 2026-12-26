@@ -10,15 +10,20 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+import org.springframework.cache.Cache;
+import org.springframework.cache.CacheManager;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.dh.product.config.CacheNames;
 import com.dh.product.domain.Product;
 import com.dh.product.domain.ProductStatus;
 import com.dh.product.domain.ProductSubmission;
+import com.dh.product.domain.ProductVariant;
 import com.dh.product.domain.SubmissionStatus;
 import com.dh.product.dto.PartnerDtos.PartnerOptionAxis;
 import com.dh.product.dto.PartnerDtos.PartnerOptionsRequest;
+import com.dh.product.dto.PartnerDtos.PartnerStockUpdateRequest;
 import com.dh.product.dto.PartnerDtos.PartnerVariantRequest;
 import com.dh.product.dto.ProductDtos.CreateOptionRequest;
 import com.dh.product.dto.ProductDtos.CreateOptionValueRequest;
@@ -38,8 +43,11 @@ import com.dh.product.dto.SubmissionDtos.SubmissionIssueResponse;
 import com.dh.product.dto.SubmissionDtos.SubmissionResponse;
 import com.dh.product.dto.PolicyDtos.ProductPolicyRequest;
 import com.dh.product.dto.PolicyDtos.ProductPolicyResponse;
+import com.dh.product.repository.InventoryRepository;
 import com.dh.product.repository.ProductRepository;
 import com.dh.product.repository.ProductSubmissionRepository;
+import com.dh.product.repository.ProductVariantRepository;
+import com.dh.product.service.InventoryService;
 import com.dh.product.service.ProductPolicyService;
 import com.dh.product.service.ProductService;
 import com.dh.product.service.submission.ProductAttributeService;
@@ -78,6 +86,10 @@ public class PartnerProductService {
 
     private final ProductService productService;
     private final ProductRepository productRepository;
+    private final ProductVariantRepository variantRepository;
+    private final InventoryRepository inventoryRepository;
+    private final InventoryService inventoryService;
+    private final CacheManager cacheManager;
     private final ProductSubmissionRepository submissionRepository;
     private final ProductSubmissionService submissionService;
     private final ProductAttributeService attributeService;
@@ -86,12 +98,20 @@ public class PartnerProductService {
     public PartnerProductService(
             ProductService productService,
             ProductRepository productRepository,
+            ProductVariantRepository variantRepository,
+            InventoryRepository inventoryRepository,
+            InventoryService inventoryService,
+            CacheManager cacheManager,
             ProductSubmissionRepository submissionRepository,
             ProductSubmissionService submissionService,
             ProductAttributeService attributeService,
             ProductPolicyService policyService) {
         this.productService = productService;
         this.productRepository = productRepository;
+        this.variantRepository = variantRepository;
+        this.inventoryRepository = inventoryRepository;
+        this.inventoryService = inventoryService;
+        this.cacheManager = cacheManager;
         this.submissionRepository = submissionRepository;
         this.submissionService = submissionService;
         this.attributeService = attributeService;
@@ -256,6 +276,76 @@ public class PartnerProductService {
         requireEditable(lockOwnedOrThrow(sellerId, productId));
         return productService.updateVariant(productId, variantId, new UpdateVariantRequest(
                 request.sku(), request.price(), request.stockQuantity(), request.active()));
+    }
+
+    /**
+     * LIVE 또는 PAUSED 상품의 SKU 재고 전용 수정(gateway#464).
+     * 가격·이름·정책 등 검수 대상 정보는 건드리지 않으며, 0 -> 양수 전환 시 VariantRestockedEvent 가 발행된다.
+     */
+    @Transactional
+    public VariantResponse updateLiveStock(
+            Long sellerId, Long productId, Long variantId, PartnerStockUpdateRequest request) {
+        Product product = lockOwnedOrThrow(sellerId, productId);
+        if (product.getStatus() != ProductStatus.LIVE && product.getStatus() != ProductStatus.PAUSED) {
+            throw new IllegalStateException(
+                    "재고 전용 수정은 판매 중(LIVE) 또는 일시중지(PAUSED) 상품에서만 가능합니다 (상태: "
+                            + product.getStatus() + ")");
+        }
+        ProductVariant variant = variantRepository.findById(variantId)
+                .filter(v -> v.getProduct().getId().equals(productId))
+                .orElseThrow(() -> new NoSuchElementException("variant not found: " + variantId));
+        String reason = (request.reason() != null && !request.reason().isBlank())
+                ? "파트너 재고 수정: " + request.reason().trim()
+                : "파트너 재고 수정";
+        inventoryService.adjustTo(variant, request.stockQuantity(), reason);
+        evictAllProductCaches(productId);
+        int qty = inventoryRepository.findByVariantId(variantId).map(i -> i.getQuantity()).orElse(0);
+        return new VariantResponse(
+                variant.getId(),
+                variant.getSku(),
+                variant.getPrice(),
+                variant.isActive(),
+                qty,
+                List.of());
+    }
+
+    /** 파트너 판매 상태 전환 — LIVE <-> PAUSED 만 허용한다(gateway#464). */
+    @Transactional
+    public ProductResponse updateLiveStatus(Long sellerId, Long productId, ProductStatus targetStatus) {
+        Product product = lockOwnedOrThrow(sellerId, productId);
+        ProductStatus current = product.getStatus();
+        boolean allowed = (current == ProductStatus.LIVE && targetStatus == ProductStatus.PAUSED)
+                || (current == ProductStatus.PAUSED && targetStatus == ProductStatus.LIVE);
+        if (!allowed) {
+            throw new IllegalStateException(
+                    "판매 중(LIVE)과 일시중지(PAUSED) 간 전환만 가능합니다 (현재: "
+                            + current + ", 요청: " + targetStatus + ")");
+        }
+        product.setStatus(targetStatus);
+        productRepository.saveAndFlush(product);
+        evictAllProductCaches(productId);
+        return productService.getProduct(productId);
+    }
+
+    /** 파트너 DRAFT 상품 삭제 — 검수 진행 중이면 409(gateway#464). */
+    @Transactional
+    public void deleteDraft(Long sellerId, Long productId) {
+        Product product = lockOwnedOrThrow(sellerId, productId);
+        requireEditable(product);
+        productService.deleteProduct(productId);
+    }
+
+    private void evictAllProductCaches(Long productId) {
+        Cache productCache = cacheManager.getCache(CacheNames.PRODUCT);
+        if (productCache != null) {
+            productCache.evict(productId);
+        }
+        for (String name : new String[] { CacheNames.MAIN_BEST, CacheNames.MAIN_NEW, CacheNames.MAIN_BY_CATEGORY }) {
+            Cache cache = cacheManager.getCache(name);
+            if (cache != null) {
+                cache.clear();
+            }
+        }
     }
 
     /** 축 수·값 공백/중복·조합 수 검사. 통과하면 다듬은 값 목록을 돌려준다. */

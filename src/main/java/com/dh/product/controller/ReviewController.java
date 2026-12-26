@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -20,10 +21,12 @@ import org.springframework.web.bind.annotation.RestController;
 import com.dh.product.config.HiddenProductAccess;
 import com.dh.product.dto.ReviewDtos.CreateReviewRequest;
 import com.dh.product.dto.ReviewDtos.EligibleReviewItemResponse;
+import com.dh.product.dto.ReviewDtos.HelpfulVoteResponse;
 import com.dh.product.dto.ReviewDtos.ProductReviewPageResponse;
 import com.dh.product.dto.ReviewDtos.ReportReviewRequest;
 import com.dh.product.dto.ReviewDtos.ReportReviewResponse;
 import com.dh.product.dto.ReviewDtos.ReviewResponse;
+import com.dh.product.dto.ReviewDtos.UpdateReviewRequest;
 import com.dh.product.service.review.ReviewService;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -61,10 +64,11 @@ public class ReviewController {
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(required = false) String sort,
             @RequestParam(required = false) Integer rating,
+            @RequestHeader(value = "X-User-Id", required = false) String userId,
             HttpServletRequest request) {
         hiddenProductAccess.requireVisible(productId, request);
         ProductReviewPageResponse body = reviewService.getProductReviews(
-                productId, pageRequest(page, size), sort, rating);
+                productId, pageRequest(page, size), sort, rating, userId);
         return ResponseEntity.ok()
                 .header("X-Total-Count", String.valueOf(body.totalElements()))
                 .body(body);
@@ -109,6 +113,40 @@ public class ReviewController {
         return ResponseEntity.ok()
                 .header("X-Total-Count", String.valueOf(result.getTotalElements()))
                 .body(result.getContent());
+    }
+
+    /** 인증 고객: 본인 리뷰 수정 (타인 소유 시 404, 숨김 리뷰 409, gateway#465). */
+    @PutMapping("/api/reviews/{reviewId}")
+    public ResponseEntity<ReviewResponse> updateMyReview(
+            @PathVariable Long reviewId,
+            @RequestHeader(value = "X-User-Id", required = false) String userId,
+            @RequestBody(required = false) UpdateReviewRequest request) {
+        if (userId == null || userId.isBlank()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        return ResponseEntity.ok(reviewService.updateMyReview(reviewId, userId, request));
+    }
+
+    /** 인증 고객: 리뷰 도움이 돼요 투표(멱등, 본인 리뷰 409, gateway#465). */
+    @PostMapping("/api/reviews/{reviewId}/helpful")
+    public ResponseEntity<HelpfulVoteResponse> voteHelpful(
+            @PathVariable Long reviewId,
+            @RequestHeader(value = "X-User-Id", required = false) String userId) {
+        if (userId == null || userId.isBlank()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        return ResponseEntity.ok(reviewService.voteHelpful(reviewId, userId));
+    }
+
+    /** 인증 고객: 리뷰 도움이 돼요 취소(멱등, gateway#465). */
+    @DeleteMapping("/api/reviews/{reviewId}/helpful")
+    public ResponseEntity<HelpfulVoteResponse> unvoteHelpful(
+            @PathVariable Long reviewId,
+            @RequestHeader(value = "X-User-Id", required = false) String userId) {
+        if (userId == null || userId.isBlank()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).build();
+        }
+        return ResponseEntity.ok(reviewService.unvoteHelpful(reviewId, userId));
     }
 
     /** 인증 고객: 본인 리뷰 삭제 (타인 소유 시 404). */

@@ -65,6 +65,24 @@ public class ProductReview {
     @Column(name = "hidden_reason", length = 255)
     private String hiddenReason;
 
+    @Column(name = "helpful_count", nullable = false)
+    private int helpfulCount = 0;
+
+    @Column(name = "reply_content", columnDefinition = "TEXT")
+    private String replyContent;
+
+    @Column(name = "reply_author_sub", length = 128)
+    private String replyAuthorSub;
+
+    @Column(name = "reply_author_type", length = 16)
+    private String replyAuthorType;
+
+    @Column(name = "replied_at")
+    private Instant repliedAt;
+
+    @Column(name = "reply_updated_at")
+    private Instant replyUpdatedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -100,5 +118,36 @@ public class ProductReview {
     @PreUpdate
     void onUpdate() {
         this.updatedAt = Instant.now();
+    }
+
+    public void edit(short rating, String content) {
+        this.rating = rating;
+        this.content = content;
+    }
+
+    public void applyReply(String content, String authorSub, String authorType, Instant now) {
+        this.replyContent = content;
+        this.replyAuthorSub = authorSub;
+        this.replyAuthorType = authorType;
+        if (this.repliedAt == null) {
+            this.repliedAt = now;
+        }
+        this.replyUpdatedAt = now;
+    }
+
+    public void clearReply() {
+        this.replyContent = null;
+        this.replyAuthorSub = null;
+        this.replyAuthorType = null;
+        this.repliedAt = null;
+        this.replyUpdatedAt = null;
+    }
+
+    public void incrementHelpful() {
+        this.helpfulCount += 1;
+    }
+
+    public void decrementHelpful() {
+        this.helpfulCount = Math.max(0, this.helpfulCount - 1);
     }
 }

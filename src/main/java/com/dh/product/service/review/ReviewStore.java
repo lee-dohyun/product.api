@@ -2,6 +2,7 @@ package com.dh.product.service.review;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.util.NoSuchElementException;
 
 import org.springframework.cache.Cache;
@@ -13,12 +14,16 @@ import org.springframework.transaction.annotation.Transactional;
 import com.dh.product.audit.AdminAuditLogger;
 import com.dh.product.config.AdminPrincipal;
 import com.dh.product.config.CacheNames;
+import com.dh.product.config.PartnerPrincipal;
 import com.dh.product.domain.Product;
 import com.dh.product.domain.ProductReview;
+import com.dh.product.domain.ProductReviewHelpfulVote;
 import com.dh.product.domain.ProductReviewReport;
 import com.dh.product.domain.ReviewStatus;
+import com.dh.product.dto.ReviewDtos.HelpfulVoteResponse;
 import com.dh.product.dto.ReviewDtos.ReportReviewResponse;
 import com.dh.product.repository.ProductRepository;
+import com.dh.product.repository.ProductReviewHelpfulVoteRepository;
 import com.dh.product.repository.ProductReviewReportRepository;
 import com.dh.product.repository.ProductReviewRepository;
 import com.dh.product.repository.ProductReviewRepository.ReviewStatsRow;
@@ -36,6 +41,7 @@ public class ReviewStore {
     private final ProductRepository productRepository;
     private final ProductReviewRepository reviewRepository;
     private final ProductReviewReportRepository reportRepository;
+    private final ProductReviewHelpfulVoteRepository helpfulVoteRepository;
     private final CacheManager cacheManager;
     private final AdminAuditLogger auditLogger;
 
@@ -43,11 +49,13 @@ public class ReviewStore {
             ProductRepository productRepository,
             ProductReviewRepository reviewRepository,
             ProductReviewReportRepository reportRepository,
+            ProductReviewHelpfulVoteRepository helpfulVoteRepository,
             CacheManager cacheManager,
             AdminAuditLogger auditLogger) {
         this.productRepository = productRepository;
         this.reviewRepository = reviewRepository;
         this.reportRepository = reportRepository;
+        this.helpfulVoteRepository = helpfulVoteRepository;
         this.cacheManager = cacheManager;
         this.auditLogger = auditLogger;
     }
@@ -146,6 +154,133 @@ public class ReviewStore {
                 + (reason != null && !reason.isBlank() ? ", reason=" + reason : "");
         auditLogger.record(admin, action, "REVIEW", String.valueOf(reviewId), summary);
         return updated;
+    }
+
+    /** 본인 리뷰 수정 — 평점이 바뀌면 상품 행 잠금 후 평점 재계산 및 캐시 무효화(gateway#465). */
+    @Transactional
+    public ProductReview updateByOwnerAndRecalculate(
+            Long reviewId, String userId, short newRating, String newContent) {
+        ProductReview review = reviewRepository.findById(reviewId)
+                .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
+        if (!review.getUserId().equals(userId)) {
+            throw new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId);
+        }
+        if (review.getStatus() == ReviewStatus.HIDDEN) {
+            throw new IllegalStateException("숨김 처리된 리뷰는 수정할 수 없습니다.");
+        }
+        Long productId = review.getProductId();
+        boolean ratingChanged = review.getRating() != newRating;
+        Product product = ratingChanged
+                ? productRepository.findByIdForUpdate(productId)
+                        .orElseThrow(() -> new NoSuchElementException("상품을 찾을 수 없습니다: " + productId))
+                : null;
+
+        review.edit(newRating, newContent);
+        ProductReview saved = reviewRepository.saveAndFlush(review);
+
+        if (product != null) {
+            recalculateProductStats(product);
+        }
+        evictProductCaches(productId);
+        return saved;
+    }
+
+    /** 도움이 돼요 멱등 투표(본인 리뷰 409, 숨김/미존재 404, gateway#465). */
+    @Transactional
+    public HelpfulVoteResponse voteHelpfulIdempotently(Long reviewId, String userId) {
+        ProductReview review = reviewRepository.findById(reviewId)
+                .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
+        if (review.getStatus() != ReviewStatus.VISIBLE) {
+            throw new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId);
+        }
+        if (review.getUserId().equals(userId)) {
+            throw new IllegalStateException("본인이 작성한 리뷰에는 도움이 돼요를 누를 수 없습니다.");
+        }
+        if (helpfulVoteRepository.existsByReviewIdAndUserId(reviewId, userId)) {
+            return new HelpfulVoteResponse(reviewId, review.getHelpfulCount(), true);
+        }
+        try {
+            helpfulVoteRepository.saveAndFlush(new ProductReviewHelpfulVote(reviewId, userId));
+        } catch (DataIntegrityViolationException e) {
+            int count = (int) helpfulVoteRepository.countByReviewId(reviewId);
+            return new HelpfulVoteResponse(reviewId, count, true);
+        }
+        int newCount = (int) helpfulVoteRepository.countByReviewId(reviewId);
+        review.setHelpfulCount(newCount);
+        reviewRepository.saveAndFlush(review);
+        return new HelpfulVoteResponse(reviewId, newCount, true);
+    }
+
+    /** 도움이 돼요 멱등 취소(0 하한, gateway#465). */
+    @Transactional
+    public HelpfulVoteResponse unvoteHelpfulIdempotently(Long reviewId, String userId) {
+        ProductReview review = reviewRepository.findById(reviewId)
+                .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
+        int deleted = helpfulVoteRepository.deleteByReviewIdAndUserId(reviewId, userId);
+        if (deleted > 0) {
+            int newCount = (int) helpfulVoteRepository.countByReviewId(reviewId);
+            review.setHelpfulCount(newCount);
+            reviewRepository.saveAndFlush(review);
+        }
+        return new HelpfulVoteResponse(reviewId, review.getHelpfulCount(), false);
+    }
+
+    /** 관리자 공식 답글 등록/수정(gateway#465). */
+    @Transactional
+    public ProductReview upsertAdminReply(Long reviewId, String content, AdminPrincipal admin) {
+        ProductReview review = reviewRepository.findById(reviewId)
+                .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
+        review.applyReply(content, admin.subject(), "ADMIN", Instant.now());
+        ProductReview saved = reviewRepository.saveAndFlush(review);
+        auditLogger.record(admin, "REVIEW_REPLY", "REVIEW", String.valueOf(reviewId),
+                "productId=" + review.getProductId() + ", authorType=ADMIN");
+        return saved;
+    }
+
+    /** 관리자 공식 답글 삭제(gateway#465). */
+    @Transactional
+    public void deleteAdminReply(Long reviewId, AdminPrincipal admin) {
+        ProductReview review = reviewRepository.findById(reviewId)
+                .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
+        review.clearReply();
+        reviewRepository.saveAndFlush(review);
+        auditLogger.record(admin, "REVIEW_REPLY_DELETE", "REVIEW", String.valueOf(reviewId),
+                "productId=" + review.getProductId());
+    }
+
+    /** 판매자 공식 답글 등록/수정 — 타 판매자 상품 리뷰면 404(gateway#465). */
+    @Transactional
+    public ProductReview upsertPartnerReply(Long reviewId, String content, PartnerPrincipal partner) {
+        ProductReview review = reviewRepository.findById(reviewId)
+                .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
+        Product product = productRepository.findById(review.getProductId())
+                .filter(p -> p.getSeller().getId().equals(partner.sellerId()))
+                .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
+        if (review.getStatus() != ReviewStatus.VISIBLE) {
+            throw new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId);
+        }
+        review.applyReply(content, partner.actor(), "SELLER", Instant.now());
+        ProductReview saved = reviewRepository.saveAndFlush(review);
+        auditLogger.recordPartner(partner, "PARTNER_REVIEW_REPLY", "REVIEW", String.valueOf(reviewId),
+                "sellerId=" + partner.sellerId() + ", productId=" + product.getId());
+        return saved;
+    }
+
+    /** 판매자 공식 답글 삭제 — 타 판매자 404, ADMIN 답글 삭제 시도 409(gateway#465). */
+    @Transactional
+    public void deletePartnerReply(Long reviewId, PartnerPrincipal partner) {
+        ProductReview review = reviewRepository.findById(reviewId)
+                .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
+        Product product = productRepository.findById(review.getProductId())
+                .filter(p -> p.getSeller().getId().equals(partner.sellerId()))
+                .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
+        if ("ADMIN".equals(review.getReplyAuthorType())) {
+            throw new IllegalStateException("관리자 공식 답글은 판매자가 삭제할 수 없습니다.");
+        }
+        review.clearReply();
+        reviewRepository.saveAndFlush(review);
+        auditLogger.recordPartner(partner, "PARTNER_REVIEW_REPLY_DELETE", "REVIEW", String.valueOf(reviewId),
+                "sellerId=" + partner.sellerId() + ", productId=" + product.getId());
     }
 
     private void recalculateProductStats(Product product) {

@@ -82,7 +82,24 @@ public class ProductDtos {
             String thumbnailUrl,
             String status,
             Long sellerId,
-            String sellerName) {
+            String sellerName,
+            int totalStock,
+            int lowStockVariantCount,
+            int outOfStockVariantCount) {
+
+        public ProductManagementSummary(
+                Long id,
+                Long categoryId,
+                String name,
+                BigDecimal price,
+                Integer stockQuantity,
+                String thumbnailUrl,
+                String status,
+                Long sellerId,
+                String sellerName) {
+            this(id, categoryId, name, price, stockQuantity, thumbnailUrl, status, sellerId, sellerName,
+                    stockQuantity != null ? stockQuantity : 0, 0, 0);
+        }
     }
 
     public record ProductSummaryResponse(
