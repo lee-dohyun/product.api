@@ -82,7 +82,8 @@ public class ReviewStore {
                 .orElseThrow(() -> new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId));
 
         // 소유자 불일치는 403 이 아니라 404 를 반환한다(존재 여부 노출 차단, ~/msa/AGENTS.md §3).
-        if (!review.getUserId().equals(userId)) {
+        // 탈퇴한 회원의 리뷰는 user_id 가 null 이라 누구의 것도 아니다(gateway#446).
+        if (review.getUserId() == null || !review.getUserId().equals(userId)) {
             throw new NoSuchElementException("리뷰를 찾을 수 없습니다: " + reviewId);
         }
 

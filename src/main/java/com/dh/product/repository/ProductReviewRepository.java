@@ -7,6 +7,7 @@ import java.util.Set;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -28,6 +29,11 @@ public interface ProductReviewRepository extends JpaRepository<ProductReview, Lo
     Page<ProductReview> findByUserIdOrderByCreatedAtDesc(String userId, Pageable pageable);
 
     boolean existsByOrderItemId(Long orderItemId);
+
+    /** 회원 탈퇴 — 작성자 이름과 회원 연결만 지우고 별점·내용은 남긴다(gateway#446). */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update ProductReview r set r.userId = null, r.authorDisplayName = null where r.userId = :userId")
+    int anonymizeByUserId(@Param("userId") String userId);
 
     @Query("select r.orderItemId from ProductReview r where r.orderItemId in :orderItemIds")
     Set<Long> findReviewedOrderItemIds(@Param("orderItemIds") Collection<Long> orderItemIds);

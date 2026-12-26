@@ -150,6 +150,9 @@ Issue를 조회해 겹치는 작업이 이미 `In Progress`인지 확인하고, 
   (가격 확정, posselect #232)와 `InventoryController`(차감/복원)가 여기 있고, 그래서 별도 인증이 없다.
   이 프리픽스에 엔드포인트를 추가할 때는 "내부망 전용"이라는 전제가 계속 성립하는지 확인하고, 반대로
   외부에 노출할 것을 실수로 이 아래에 두지 말 것.
+- **회원에 연결된 데이터를 새로 저장하면 `MemberDataPurgeService` 에도 처리를 넣는다**(gateway#446). auth.api 가 탈퇴 때
+  `POST /internal/member-data/purge` 를 부르고 실패하면 성공할 때까지 재시도하므로, 여러 번 불러도 결과가 같아야 한다.
+  탈퇴한 회원의 리뷰는 `product_reviews.user_id` 가 `NULL` 이다.
 - **관리자 쓰기 인증은 `AdminAuthInterceptor`가 `/api/products/**`와 `/api/categories/**`의 non-GET에만
   건다.** Keycloak `staff` realm 토큰을 `AdminJwtVerifier`로 직접 검증한다(게이트웨이 헤더를 믿지 않는다).
   새 관리자용 쓰기 엔드포인트를 이 두 프리픽스 **밖에** 만들면 인증이 아예 안 걸린다 —
