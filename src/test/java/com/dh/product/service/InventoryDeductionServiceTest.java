@@ -1,6 +1,7 @@
 package com.dh.product.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -45,9 +46,29 @@ class InventoryDeductionServiceTest {
     void 동시_중복_요청은_성공으로_취급한다() {
         when(deductor.deductOnce(ORDER_ID, items))
                 .thenThrow(new DataIntegrityViolationException("uq_inventory_transactions_order_active_deduct"));
+        when(deductor.hasActiveDeduct(ORDER_ID)).thenReturn(true);
         when(deductor.currentBalances(items)).thenReturn(balances);
 
         assertThat(service.deductForOrder(ORDER_ID, items)).isEqualTo(balances);
+    }
+
+    @Test
+    @DisplayName("유니크 제약에 걸렸어도 커밋된 차감이 없으면 실패로 올린다 (#175)")
+    void 차감_이력이_없으면_성공으로_바꾸지_않는다() {
+        var violation = new DataIntegrityViolationException("uq_inventory_transactions_order_active_deduct");
+        when(deductor.deductOnce(ORDER_ID, items)).thenThrow(violation);
+        when(deductor.hasActiveDeduct(ORDER_ID)).thenReturn(false);
+
+        assertThatThrownBy(() -> service.deductForOrder(ORDER_ID, items)).isSameAs(violation);
+    }
+
+    @Test
+    @DisplayName("다른 무결성 위반은 실패로 올린다 (#175)")
+    void 다른_제약_위반은_성공으로_바꾸지_않는다() {
+        var violation = new DataIntegrityViolationException("inventory_transactions_type_check");
+        when(deductor.deductOnce(ORDER_ID, items)).thenThrow(violation);
+
+        assertThatThrownBy(() -> service.deductForOrder(ORDER_ID, items)).isSameAs(violation);
     }
 
     @Test

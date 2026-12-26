@@ -43,8 +43,11 @@ public class InventoryDeductionService {
         try {
             return deductor.deductOnce(orderId, items);
         } catch (DataIntegrityViolationException e) {
-            // 같은 주문의 차감이 동시에 두 번 들어와 유니크 인덱스가 뒤엣것을 막은 경우.
-            // 앞엣것이 이미 정확히 같은 일을 했으므로 실패가 아니라 성공으로 취급한다.
+            // 같은 주문의 차감이 동시에 두 번 들어와 유니크 인덱스가 뒤엣것을 막은 경우만 성공으로 취급한다.
+            // 앞엣것의 차감이 실제로 커밋돼 있는지까지 본다 - 확인 없이 성공으로 바꾸면 재고가 안 빠진 채 결제된다(#175).
+            if (!violates(e, "uq_inventory_transactions_order_active_deduct") || !deductor.hasActiveDeduct(orderId)) {
+                throw e;
+            }
             log.info("동시 중복 차감 요청을 유니크 제약으로 차단 (orderId={})", orderId);
             return deductor.currentBalances(items);
         }
@@ -95,8 +98,12 @@ public class InventoryDeductionService {
 
     /** V25 의 (claim_key, inventory_id) 유니크 인덱스 충돌인가 — 같은 클레임의 동시 재시도만 이걸로 막힌다. */
     static boolean isClaimKeyDuplicate(DataIntegrityViolationException e) {
+        return violates(e, "uq_inventory_transactions_claim_restore");
+    }
+
+    private static boolean violates(DataIntegrityViolationException e, String constraint) {
         for (Throwable t = e; t != null; t = t.getCause()) {
-            if (t.getMessage() != null && t.getMessage().contains("uq_inventory_transactions_claim_restore")) {
+            if (t.getMessage() != null && t.getMessage().contains(constraint)) {
                 return true;
             }
         }
