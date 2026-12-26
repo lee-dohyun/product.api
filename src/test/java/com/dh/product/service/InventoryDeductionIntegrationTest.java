@@ -216,4 +216,54 @@ class InventoryDeductionIntegrationTest {
 
         assertThat(deductRowCount(1006L)).isEqualTo(1);
     }
+
+    private List<DeductItem> sameVariantTwice(int first, int second) {
+        return List.of(new DeductItem(variantId, first), new DeductItem(variantId, second));
+    }
+
+    @Test
+    @DisplayName("같은 옵션이 두 줄이면 합친 수량을 한 번만 빼고, 복원하면 원래대로 돌아온다 (#175)")
+    void 같은_옵션_두_줄_차감() {
+        List<InventoryBalanceResponse> result = deductionService.deductForOrder(1007L, sameVariantTwice(1, 2));
+
+        assertThat(committedQuantity()).isEqualTo(7);
+        assertThat(deductRowCount(1007L)).isEqualTo(1);
+        assertThat(result).extracting(InventoryBalanceResponse::remainingQuantity).containsExactly(7, 7);
+
+        deductionService.deductForOrder(1007L, sameVariantTwice(1, 2));
+        assertThat(committedQuantity()).isEqualTo(7);
+
+        deductionService.restoreForOrder(1007L, List.of(
+                new com.dh.product.dto.InventoryDtos.RestoreItem(variantId, 1),
+                new com.dh.product.dto.InventoryDtos.RestoreItem(variantId, 2)));
+        assertThat(committedQuantity()).isEqualTo(10);
+    }
+
+    @Test
+    @DisplayName("줄마다는 재고 안이어도 합계가 재고를 넘으면 거부한다 (#175)")
+    void 같은_옵션_합계_재고_부족() {
+        assertThatThrownBy(() -> deductionService.deductForOrder(1008L, sameVariantTwice(6, 5)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(committedQuantity()).isEqualTo(10);
+    }
+
+    @Test
+    @DisplayName("교환 신청의 두 품목이 같은 옵션이면 합친 수량을 한 번만 뺀다 (#175)")
+    void 교환_같은_옵션_두_줄() {
+        deductionService.deductForClaim(1009L, "claim-dup-ex", sameVariantTwice(1, 2));
+        deductionService.deductForClaim(1009L, "claim-dup-ex", sameVariantTwice(1, 2));
+        assertThat(committedQuantity()).isEqualTo(7);
+    }
+
+    @Test
+    @DisplayName("부분 복원의 두 품목이 같은 옵션이면 합친 수량을 한 번만 되돌린다 (#175)")
+    void 부분_복원_같은_옵션_두_줄() {
+        deductionService.deductForOrder(1010L, List.of(new DeductItem(variantId, 5)));
+        var items = List.of(
+                new com.dh.product.dto.InventoryDtos.PartialRestoreItem(variantId, 1),
+                new com.dh.product.dto.InventoryDtos.PartialRestoreItem(variantId, 2));
+        deductionService.restorePartial(1010L, "claim-dup-re", items);
+        deductionService.restorePartial(1010L, "claim-dup-re", items);
+        assertThat(committedQuantity()).isEqualTo(8);
+    }
 }
