@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import com.dh.product.domain.ProductStatus;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Min;
@@ -72,5 +73,16 @@ public class PartnerDtos {
             @NotNull @DecimalMin(value = "0", inclusive = true) BigDecimal price,
             @NotNull @Min(0) Integer stockQuantity,
             boolean active) {
+    }
+
+    /** 파트너 LIVE/PAUSED 상품 재고 전용 수정 요청(gateway#464). */
+    public record PartnerStockUpdateRequest(
+            @NotNull @Min(0) Integer stockQuantity,
+            @Size(max = 200) String reason) {
+    }
+
+    /** 파트너 LIVE <-> PAUSED 판매 상태 전환 요청(gateway#464). */
+    public record PartnerStatusUpdateRequest(
+            @NotNull ProductStatus status) {
     }
 }

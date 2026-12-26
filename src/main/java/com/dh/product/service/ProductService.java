@@ -135,6 +135,7 @@ public class ProductService {
     public Page<ProductSummaryResponse> listProductsPage(ProductListCondition condition, boolean includeHidden,
             int page, int size) {
         Specification<Product> spec = matching(condition.categoryId(), includeHidden ? null : ProductStatus.LIVE)
+                .and(condition.excludeDemo() ? excludeDemo() : Specification.unrestricted())
                 .and(textContains(condition.q(), "name", "brand"))
                 .and(priceBetween(condition.minPrice(), condition.maxPrice()))
                 .and(condition.inStock() ? hasStock() : Specification.unrestricted())
@@ -175,6 +176,11 @@ public class ProductService {
             }
             return predicate;
         };
+    }
+
+    /** 데모 시드 상품(is_demo = true)을 제외한다(gateway#447). */
+    private static Specification<Product> excludeDemo() {
+        return (root, query, cb) -> cb.isFalse(root.get("demo"));
     }
 
     /**
@@ -374,21 +380,105 @@ public class ProductService {
      * @param status null 이면 전 상태. 호출부(ProductController)가 staff 역할을 확인한 뒤에만 부른다.
      */
     public Page<ProductManagementSummary> listForManagement(ProductStatus status, String q, int page, int size) {
+        return listForManagement(status, q, null, 5, page, size);
+    }
+
+    /**
+     * 관리자 상품 목록의 한 쪽(admin.front#50, product.api#160, gateway#464) - 상태·판매자·재고 요약까지.
+     *
+     * @param status null 이면 전 상태. 호출부(ProductController)가 staff 역할을 확인한 뒤에만 부른다.
+     * @param stockFilter OUT_OF_STOCK / LOW_STOCK / LOW_OR_OUT / IN_STOCK (null 이면 전체)
+     */
+    public Page<ProductManagementSummary> listForManagement(
+            ProductStatus status, String q, String stockFilter, int lowStockThreshold, int page, int size) {
+        int threshold = Math.max(1, Math.min(lowStockThreshold, 100));
         Page<Product> found = productRepository.findAll(
-                matching(null, status).and(textContains(q, "name")).and(orderedBy(ProductSort.LATEST)),
+                matching(null, status)
+                        .and(textContains(q, "name"))
+                        .and(stockFilterSpec(stockFilter, threshold))
+                        .and(orderedBy(ProductSort.LATEST)),
                 PageRequest.of(page, size));
         List<Product> products = found.getContent();
-        // toSummaries 는 입력 순서를 그대로 유지한다 - 같은 인덱스끼리 짝지어 판매자·상태를 붙인다.
+        if (products.isEmpty()) {
+            return new PageImpl<>(List.of(), found.getPageable(), found.getTotalElements());
+        }
+        List<Long> productIds = products.stream().map(Product::getId).toList();
+        Map<Long, List<ProductVariant>> variantsByProduct = productVariantRepository.findByProductIdIn(productIds)
+                .stream()
+                .collect(Collectors.groupingBy(v -> v.getProduct().getId()));
+        Map<Long, Integer> stockByVariant = stockByVariantId(variantsByProduct.values().stream()
+                .flatMap(List::stream)
+                .map(ProductVariant::getId)
+                .toList());
+        // toSummaries 는 입력 순서를 그대로 유지한다 - 같은 인덱스끼리 짝지어 판매자·상태·재고 요약을 붙인다.
         List<ProductSummaryResponse> summaries = toSummaries(products);
         List<ProductManagementSummary> result = new ArrayList<>(summaries.size());
         for (int i = 0; i < summaries.size(); i++) {
             ProductSummaryResponse s = summaries.get(i);
             Product p = products.get(i);
+            List<ProductVariant> activeVariants = variantsByProduct.getOrDefault(p.getId(), List.of()).stream()
+                    .filter(ProductVariant::isActive)
+                    .toList();
+            int total = 0;
+            int outCount = 0;
+            int lowCount = 0;
+            for (ProductVariant v : activeVariants) {
+                int qty = stockByVariant.getOrDefault(v.getId(), 0);
+                total += qty;
+                if (qty <= 0) {
+                    outCount++;
+                } else if (qty <= threshold) {
+                    lowCount++;
+                }
+            }
             result.add(new ProductManagementSummary(
                     s.id(), s.categoryId(), s.name(), s.price(), s.stockQuantity(), s.thumbnailUrl(),
-                    p.getStatus().name(), p.getSeller().getId(), p.getSeller().getName()));
+                    p.getStatus().name(), p.getSeller().getId(), p.getSeller().getName(),
+                    total, lowCount, outCount));
         }
         return new PageImpl<>(result, found.getPageable(), found.getTotalElements());
+    }
+
+    private static Specification<Product> stockFilterSpec(String stockFilter, int threshold) {
+        if (stockFilter == null || stockFilter.isBlank()) {
+            return Specification.unrestricted();
+        }
+        return switch (stockFilter.trim().toUpperCase()) {
+            case "IN_STOCK" -> hasStock();
+            case "OUT_OF_STOCK" -> (root, query, cb) -> {
+                Subquery<Integer> outSub = query.subquery(Integer.class);
+                Root<Inventory> inv = outSub.from(Inventory.class);
+                Join<Inventory, ProductVariant> variant = inv.join("variant");
+                outSub.select(cb.literal(1)).where(
+                        cb.equal(variant.get("product"), root),
+                        cb.isTrue(variant.get("active")),
+                        cb.lessThanOrEqualTo(inv.get("quantity"), 0));
+                return cb.exists(outSub);
+            };
+            case "LOW_STOCK" -> (root, query, cb) -> {
+                Subquery<Integer> lowSub = query.subquery(Integer.class);
+                Root<Inventory> inv = lowSub.from(Inventory.class);
+                Join<Inventory, ProductVariant> variant = inv.join("variant");
+                lowSub.select(cb.literal(1)).where(
+                        cb.equal(variant.get("product"), root),
+                        cb.isTrue(variant.get("active")),
+                        cb.greaterThan(inv.get("quantity"), 0),
+                        cb.lessThanOrEqualTo(inv.get("quantity"), threshold));
+                return cb.exists(lowSub);
+            };
+            case "LOW_OR_OUT" -> (root, query, cb) -> {
+                Subquery<Integer> sub = query.subquery(Integer.class);
+                Root<Inventory> inv = sub.from(Inventory.class);
+                Join<Inventory, ProductVariant> variant = inv.join("variant");
+                sub.select(cb.literal(1)).where(
+                        cb.equal(variant.get("product"), root),
+                        cb.isTrue(variant.get("active")),
+                        cb.lessThanOrEqualTo(inv.get("quantity"), threshold));
+                return cb.exists(sub);
+            };
+            default -> throw new IllegalArgumentException(
+                    "stockFilter must be one of OUT_OF_STOCK, LOW_STOCK, LOW_OR_OUT, IN_STOCK");
+        };
     }
 
     /**
@@ -770,7 +860,8 @@ public class ProductService {
                 product.getBrand(),
                 product.getSeller().getId(),
                 product.getSeller().getName(),
-                product.getStatus().name());
+                product.getStatus().name(),
+                product.isDemo());
     }
 
     /** sellerId 가 null 이면 자사 판매자로 본다. 존재하지 않는 id 면 조용히 넘기지 않고 실패시킨다. */

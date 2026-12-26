@@ -21,6 +21,20 @@ public final class ReviewDtos {
             String authorDisplayName) {
     }
 
+    public record UpdateReviewRequest(
+            Integer rating,
+            String content) {
+    }
+
+    public record ReviewReplyRequest(String content) {
+    }
+
+    public record HelpfulVoteResponse(
+            Long reviewId,
+            int helpfulCount,
+            boolean helpfulByMe) {
+    }
+
     public record ReportReviewRequest(String reason) {
     }
 
@@ -40,9 +54,36 @@ public final class ReviewDtos {
             String status,
             int reportCount,
             Instant createdAt,
-            Instant updatedAt) {
+            Instant updatedAt,
+            int helpfulCount,
+            boolean helpfulByMe,
+            boolean mine,
+            String replyContent,
+            String replyAuthorType,
+            Instant repliedAt,
+            Instant replyUpdatedAt) {
+
+        public ReviewResponse(
+                Long id,
+                Long productId,
+                Long orderId,
+                Long orderItemId,
+                String authorDisplayName,
+                int rating,
+                String content,
+                String status,
+                int reportCount,
+                Instant createdAt,
+                Instant updatedAt) {
+            this(id, productId, orderId, orderItemId, authorDisplayName, rating, content, status,
+                    reportCount, createdAt, updatedAt, 0, false, false, null, null, null, null);
+        }
 
         public static ReviewResponse from(ProductReview r) {
+            return from(r, false, false);
+        }
+
+        public static ReviewResponse from(ProductReview r, boolean helpfulByMe, boolean mine) {
             return new ReviewResponse(
                     r.getId(),
                     r.getProductId(),
@@ -54,7 +95,14 @@ public final class ReviewDtos {
                     r.getStatus().name(),
                     r.getReportCount(),
                     r.getCreatedAt(),
-                    r.getUpdatedAt());
+                    r.getUpdatedAt(),
+                    r.getHelpfulCount(),
+                    helpfulByMe,
+                    mine,
+                    r.getReplyContent(),
+                    r.getReplyAuthorType(),
+                    r.getRepliedAt(),
+                    r.getReplyUpdatedAt());
         }
     }
 
@@ -115,7 +163,30 @@ public final class ReviewDtos {
             int reportCount,
             String hiddenReason,
             Instant createdAt,
-            Instant updatedAt) {
+            Instant updatedAt,
+            int helpfulCount,
+            String replyContent,
+            String replyAuthorType,
+            Instant repliedAt,
+            Instant replyUpdatedAt) {
+
+        public AdminReviewResponse(
+                Long id,
+                Long productId,
+                Long orderId,
+                Long orderItemId,
+                String userId,
+                String authorDisplayName,
+                int rating,
+                String content,
+                String status,
+                int reportCount,
+                String hiddenReason,
+                Instant createdAt,
+                Instant updatedAt) {
+            this(id, productId, orderId, orderItemId, userId, authorDisplayName, rating, content,
+                    status, reportCount, hiddenReason, createdAt, updatedAt, 0, null, null, null, null);
+        }
 
         public static AdminReviewResponse from(ProductReview r) {
             return new AdminReviewResponse(
@@ -131,7 +202,28 @@ public final class ReviewDtos {
                     r.getReportCount(),
                     r.getHiddenReason(),
                     r.getCreatedAt(),
-                    r.getUpdatedAt());
+                    r.getUpdatedAt(),
+                    r.getHelpfulCount(),
+                    r.getReplyContent(),
+                    r.getReplyAuthorType(),
+                    r.getRepliedAt(),
+                    r.getReplyUpdatedAt());
         }
+    }
+
+    /** 파트너 리뷰 목록 응답 — 개인정보(userId)를 제외하고 상품명을 포함한다(gateway#465). */
+    public record PartnerReviewResponse(
+            Long id,
+            Long productId,
+            String productName,
+            String authorDisplayName,
+            int rating,
+            String content,
+            int helpfulCount,
+            String replyContent,
+            String replyAuthorType,
+            Instant repliedAt,
+            Instant replyUpdatedAt,
+            Instant createdAt) {
     }
 }

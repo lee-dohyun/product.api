@@ -5,6 +5,7 @@ import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -28,4 +29,9 @@ public interface WishlistRepository extends JpaRepository<WishlistItem, Long> {
 
     Optional<WishlistItem> findByUserIdAndProductId(String userId, Long productId);
     boolean existsByUserIdAndProductId(String userId, Long productId);
+
+    /** 회원 탈퇴 — 상품 노출 상태와 관계없이 그 회원의 찜을 전부 지운다(gateway#446). */
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("DELETE FROM WishlistItem w WHERE w.userId = :userId")
+    int deleteAllByUserId(@Param("userId") String userId);
 }

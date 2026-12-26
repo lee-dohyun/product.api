@@ -38,6 +38,7 @@ public class AdminAuthInterceptor implements HandlerInterceptor {
             "/api/submissions", "PRODUCT_MANAGER",
             "/api/admin/reviews", "PRODUCT_MANAGER",
             "/api/admin/questions", "PRODUCT_MANAGER",
+            "/api/admin/inventory", "PRODUCT_MANAGER",
             "/api/admin/banners", "PRODUCT_MANAGER",
             // 감사 기록 조회(gateway#416). 기록 대상인 담당자 역할에는 열지 않는다.
             "/api/admin/audit-logs", AdminPrincipal.SYSTEM_ADMIN);
@@ -47,7 +48,7 @@ public class AdminAuthInterceptor implements HandlerInterceptor {
     // 사업자 정보·정산 계좌를 담고 있다. 2026-09-28 확인 당시 둘 다 무인증 GET 으로 열려 있었다.
     private static final Set<String> READ_PROTECTED_PREFIXES = Set.of(
             "/api/submissions", "/api/sellers", "/api/admin/reviews", "/api/admin/questions",
-            "/api/admin/banners", "/api/admin/audit-logs");
+            "/api/admin/inventory", "/api/admin/banners", "/api/admin/audit-logs");
 
     private final AdminJwtVerifier verifier;
 

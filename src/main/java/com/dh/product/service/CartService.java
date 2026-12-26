@@ -302,7 +302,8 @@ public class CartService {
                     product.getImages().isEmpty() ? null : product.getImages().get(0).getImageUrl(),
                     optionSummary,
                     stockQuantity,
-                    available));
+                    available,
+                    product.isDemo()));
             BigDecimal amount = unitPrice.multiply(BigDecimal.valueOf(quantity));
             total = total.add(amount);
             shippingLines.add(new ShippingFeeCalculator.Line(

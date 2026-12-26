@@ -121,7 +121,7 @@ class ProductListPagingIntegrationTest {
         create("기본쪽나눔 초안", "DRAFT");
 
         var response = productController.list(
-                null, "기본쪽나눔", null, null, null, false, null, null, null, null, null,
+                null, "기본쪽나눔", null, null, null, false, null, null, null, false, null, null,
                 new MockHttpServletRequest());
 
         assertThat(response.getStatusCode().value()).isEqualTo(200);
