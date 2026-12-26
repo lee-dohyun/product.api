@@ -3,9 +3,11 @@ package com.dh.product.dto;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.UUID;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 
 public class SellerDtos {
 
@@ -47,6 +49,21 @@ public class SellerDtos {
             @NotBlank String address,
             @NotBlank String phone,
             @NotBlank String email) {
+    }
+
+    /** 협력사가 가입 화면에 적은 사업자 정보(gateway#433). auth.api 만 보낸다. */
+    public record SellerApplicationRequest(
+            @NotBlank @Size(max = 200) String name,
+            @NotBlank @Size(max = 20) String businessRegistrationNo,
+            @Size(max = 30) String mailOrderSalesNo,
+            @NotBlank @Size(max = 100) String representativeName,
+            @NotBlank @Size(max = 300) String address,
+            @NotBlank @Size(max = 30) String phone,
+            @NotBlank @Size(max = 200) String email) {
+    }
+
+    /** 화면 가입으로 만들어진 판매자의 심사 상태(gateway#433). */
+    public record SignupSellerResponse(Long sellerId, UUID signupApplicationId, String name, String status) {
     }
 
     /** 기본 정보 + 판매 설정을 함께 수정한다 - 심사 상태 전이는 별도 엔드포인트(SellerTransitionRequest). */

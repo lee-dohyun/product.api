@@ -1,6 +1,7 @@
 package com.dh.product.domain;
 
 import java.time.LocalDateTime;
+import java.util.UUID;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -73,6 +74,10 @@ public class Seller {
 
     @Column(name = "cs_contact", length = 100)
     private String csContact;
+
+    /** 협력사가 화면에서 직접 가입했을 때의 신청 번호(gateway#433). 담당자가 대신 등록했으면 null. */
+    @Column(name = "signup_application_id", unique = true, updatable = false)
+    private UUID signupApplicationId;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
