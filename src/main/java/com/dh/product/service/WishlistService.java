@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.dh.product.domain.Inventory;
 import com.dh.product.domain.Offer;
 import com.dh.product.domain.Product;
+import com.dh.product.domain.ProductStatus;
 import com.dh.product.domain.ProductVariant;
 import com.dh.product.domain.WishlistItem;
 import com.dh.product.dto.WishlistResponse;
@@ -34,16 +35,14 @@ public class WishlistService {
     private final ProductVariantRepository productVariantRepository;
     private final InventoryRepository inventoryRepository;
     private final OfferService offerService;
+    private final GuestWishlistStore guestStore;
 
     @Transactional
     public Long addWishlist(String userId, Long productId) {
         if (wishlistRepository.existsByUserIdAndProductId(userId, productId)) {
             throw new IllegalStateException("Already added to wishlist");
         }
-        // 숨김 상품은 고객에게 "없는 상품"이다(product.api#74) - 존재 여부를 구분해 알려 주지 않는다.
-        Product product = productRepository.findById(productId)
-                .filter(Product::isPubliclyVisible)
-                .orElseThrow(() -> new IllegalArgumentException("Product not found"));
+        Product product = findVisibleProduct(productId);
 
         WishlistItem item = new WishlistItem(userId, product);
         WishlistItem saved = wishlistRepository.save(item);
@@ -67,11 +66,45 @@ public class WishlistService {
     @Transactional(readOnly = true)
     public Page<WishlistResponse> getWishlistResponses(String userId, Pageable pageable) {
         Page<WishlistItem> page = wishlistRepository.findByUserId(userId, pageable);
-        List<WishlistItem> items = page.getContent();
-        if (items.isEmpty()) {
-            return new PageImpl<>(List.of(), page.getPageable(), page.getTotalElements());
-        }
+        return new PageImpl<>(enrich(page.getContent()), page.getPageable(), page.getTotalElements());
+    }
 
+    /** 비회원 찜 추가. 이미 찜한 상품이면 그대로 둔다(gateway#479). */
+    @Transactional(readOnly = true)
+    public void addGuestWishlist(String guestId, Long productId) {
+        findVisibleProduct(productId);
+        guestStore.add(guestId, productId);
+    }
+
+    /** 비회원 찜 목록. 삭제됐거나 미공개인 상품을 빼는 규칙은 계정 찜과 같다(gateway#479). */
+    @Transactional(readOnly = true)
+    public Page<WishlistResponse> getGuestWishlistResponses(String guestId, Pageable pageable) {
+        List<Long> ids = guestStore.productIds(guestId);
+        Map<Long, Product> products = productRepository.findAllById(ids).stream()
+                .filter(p -> p.getStatus() != ProductStatus.DRAFT)
+                .collect(Collectors.toMap(Product::getId, p -> p));
+        List<WishlistItem> items = ids.stream()
+                .filter(products::containsKey)
+                .map(id -> new WishlistItem(null, products.get(id)))
+                .toList();
+        List<WishlistItem> page = items.stream()
+                .skip(pageable.getOffset())
+                .limit(pageable.getPageSize())
+                .toList();
+        return new PageImpl<>(enrich(page), pageable, items.size());
+    }
+
+    // 숨김 상품은 고객에게 "없는 상품"이다(product.api#74) - 존재 여부를 구분해 알려 주지 않는다.
+    private Product findVisibleProduct(Long productId) {
+        return productRepository.findById(productId)
+                .filter(Product::isPubliclyVisible)
+                .orElseThrow(() -> new IllegalArgumentException("Product not found"));
+    }
+
+    private List<WishlistResponse> enrich(List<WishlistItem> items) {
+        if (items.isEmpty()) {
+            return List.of();
+        }
         List<Long> productIds = items.stream()
                 .map(w -> w.getProduct().getId())
                 .distinct()
@@ -89,7 +122,7 @@ public class WishlistService {
                         .collect(Collectors.toMap(inv -> inv.getVariant().getId(), Inventory::getQuantity));
         Map<Long, Offer> featuredByVariant = offerService.featuredOffersOfActive(variantsByProduct.values());
 
-        List<WishlistResponse> enriched = items.stream()
+        return items.stream()
                 .map(item -> {
                     Product p = item.getProduct();
                     List<ProductVariant> variants = variantsByProduct.getOrDefault(p.getId(), List.of());
@@ -111,7 +144,6 @@ public class WishlistService {
                             available);
                 })
                 .toList();
-        return new PageImpl<>(enriched, page.getPageable(), page.getTotalElements());
     }
 
     /**

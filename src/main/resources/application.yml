@@ -109,3 +109,7 @@ resilience4j:
         waitDurationInOpenState: 30s
         permittedNumberOfCallsInHalfOpenState: 2
         automaticTransitionFromOpenToHalfOpenEnabled: true
+
+# 비회원 찜 쿠키(WISHLIST_ID) 범위. www 와 product 의 하트가 같은 찜을 봐야 하므로 상위 도메인에 둔다(gateway#479).
+wishlist:
+  guest-cookie-domain: ${WISHLIST_COOKIE_DOMAIN:posselect.com}
