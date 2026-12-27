@@ -23,6 +23,7 @@ import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Nulls;
 import jakarta.persistence.criteria.Order;
+import jakarta.persistence.criteria.Path;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
@@ -201,9 +202,14 @@ public class ProductService {
         }
         return (root, query, cb) -> cb.and(tokens.stream()
                 .map(pattern -> cb.or(Arrays.stream(columns)
-                        .map(column -> cb.like(cb.lower(root.get(column)), pattern, '\\'))
+                        .map(column -> cb.like(cb.lower(asText(root.get(column))), pattern, '\\'))
                         .toArray(Predicate[]::new)))
                 .toArray(Predicate[]::new));
+    }
+
+    /** 글자 컬럼은 그대로 둔다 - 불필요한 cast 가 붙으면 V31 인덱스 식과 달라진다. 번호 컬럼만 글자로 바꾼다. */
+    private static Expression<String> asText(Path<?> column) {
+        return column.getJavaType() == String.class ? column.as(String.class) : column.cast(String.class);
     }
 
     /** 무료배송 여부 필터(null 이면 조건 없음). */
@@ -507,6 +513,25 @@ public class ProductService {
     /** 판매자 한 곳의 상품 전부(숨김 포함). 파트너 포털 전용 - 호출부가 sellerId 를 토큰에서 얻었어야 한다. */
     public List<ProductSummaryResponse> listSellerProducts(Long sellerId) {
         return toSummaries(productRepository.findBySellerIdOrderByIdDesc(sellerId));
+    }
+
+    /**
+     * 파트너 "내 상품"의 한 쪽(partner.front#53). 판매자 조건은 여기서 항상 붙이고, 나머지 조건은 그 안에서만 좁힌다.
+     *
+     * @param q 상품명 또는 상품번호의 일부. {@code %}·{@code _} 는 글자 그대로 찾는다.
+     * @param status null 이면 전 상태
+     */
+    public Page<ProductSummaryResponse> listSellerProductsPage(
+            Long sellerId, String q, ProductStatus status, Specification<Product> filter, int page, int size) {
+        Specification<Product> ownedBySeller = (root, query, cb) -> cb.equal(root.get("seller").get("id"), sellerId);
+        Page<Product> found = productRepository.findAll(
+                ownedBySeller
+                        .and(matching(null, status))
+                        .and(textContains(q, "name", "id"))
+                        .and(filter)
+                        .and(orderedBy(ProductSort.LATEST)),
+                PageRequest.of(page, size));
+        return new PageImpl<>(toSummaries(found.getContent()), found.getPageable(), found.getTotalElements());
     }
 
     private List<ProductSummaryResponse> toSummaries(List<Product> products) {

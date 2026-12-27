@@ -2,6 +2,7 @@ package com.dh.product.controller;
 
 import java.util.List;
 
+import org.springframework.data.domain.Page;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.dh.product.audit.AdminAuditLogger;
@@ -20,6 +22,8 @@ import com.dh.product.config.PartnerPrincipal;
 import com.dh.product.dto.PartnerDtos.PartnerOptionsRequest;
 import com.dh.product.dto.PolicyDtos.ProductPolicyRequest;
 import com.dh.product.dto.PolicyDtos.ProductPolicyResponse;
+import com.dh.product.domain.ProductStatus;
+import com.dh.product.dto.PartnerDtos.PartnerProductCount;
 import com.dh.product.dto.PartnerDtos.PartnerProductRequest;
 import com.dh.product.dto.PartnerDtos.PartnerStatusUpdateRequest;
 import com.dh.product.dto.PartnerDtos.PartnerStockUpdateRequest;
@@ -49,6 +53,8 @@ import jakarta.validation.Valid;
 @RequestMapping("/api/partner")
 public class PartnerController {
 
+    static final int MAX_PRODUCT_PAGE_SIZE = 50;
+
     private final PartnerProductService partnerProductService;
     private final ProductSubmissionService submissionService;
     private final SubmissionValidationPublisher validationPublisher;
@@ -68,9 +74,42 @@ public class PartnerController {
         this.adminAuditLogger = adminAuditLogger;
     }
 
+    /**
+     * 내 상품 목록. 본문은 늘 배열이다.
+     *
+     * <p>매개변수가 하나도 없으면 전체를 준다 - 이미 배포된 partner.front 가 그렇게 쓴다. 하나라도 있으면 한 쪽만
+     * 주고, 조건에 맞는 전체 개수를 {@code X-Total-Count} 에 싣는다(partner.front#53).
+     *
+     * @param q 상품명 또는 상품번호의 일부
+     * @param submissionStatus 최근 검수 상태(여러 개 가능). {@code NONE} 은 제출 이력 없음
+     * @param size 최대 {@value #MAX_PRODUCT_PAGE_SIZE}. 범위를 벗어난 값은 파트너의 다른 목록처럼 범위 안으로 맞춘다
+     */
     @GetMapping("/products")
-    public List<PartnerProductSummary> list(HttpServletRequest request) {
-        return partnerProductService.list(partner(request).sellerId());
+    public ResponseEntity<List<PartnerProductSummary>> list(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) ProductStatus status,
+            @RequestParam(required = false) List<String> submissionStatus,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size,
+            HttpServletRequest request) {
+        Long sellerId = partner(request).sellerId();
+        if (q == null && status == null && submissionStatus == null && page == null && size == null) {
+            return ResponseEntity.ok(partnerProductService.list(sellerId));
+        }
+        int safeSize = size == null ? MAX_PRODUCT_PAGE_SIZE : Math.clamp(size, 1, MAX_PRODUCT_PAGE_SIZE);
+        // 상한은 offset(page * size)이 int 를 넘어 500 이 나는 것을 막는다.
+        int safePage = page == null ? 0 : Math.clamp(page, 0, Integer.MAX_VALUE / MAX_PRODUCT_PAGE_SIZE - 1);
+        Page<PartnerProductSummary> result = partnerProductService.listPage(
+                sellerId, q, status, submissionStatus, safePage, safeSize);
+        return ResponseEntity.ok()
+                .header("X-Total-Count", String.valueOf(result.getTotalElements()))
+                .body(result.getContent());
+    }
+
+    /** 상태별 내 상품 수(partner.front#53). 리터럴 경로라 아래 {@code /products/{id}} 보다 먼저 맞는다. */
+    @GetMapping("/products/counts")
+    public List<PartnerProductCount> counts(HttpServletRequest request) {
+        return partnerProductService.countByStatus(partner(request).sellerId());
     }
 
     @GetMapping("/products/{id}")
