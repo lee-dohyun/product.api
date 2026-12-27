@@ -12,6 +12,9 @@ import java.util.stream.Collectors;
 
 import org.springframework.cache.Cache;
 import org.springframework.cache.CacheManager;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,6 +34,7 @@ import com.dh.product.dto.ProductDtos.CreateVariantRequest;
 import com.dh.product.dto.ProductDtos.OptionResponse;
 import com.dh.product.dto.ProductDtos.UpdateVariantRequest;
 import com.dh.product.dto.ProductDtos.VariantResponse;
+import com.dh.product.dto.PartnerDtos.PartnerProductCount;
 import com.dh.product.dto.PartnerDtos.PartnerProductRequest;
 import com.dh.product.dto.PartnerDtos.PartnerProductSummary;
 import com.dh.product.dto.ProductDtos.ProductCreateRequest;
@@ -52,6 +56,10 @@ import com.dh.product.service.ProductPolicyService;
 import com.dh.product.service.ProductService;
 import com.dh.product.service.submission.ProductAttributeService;
 import com.dh.product.service.submission.ProductSubmissionService;
+
+import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
+import jakarta.persistence.criteria.Subquery;
 
 /**
  * 파트너(외부 판매자) 상품 등록 흐름(product.api#75).
@@ -79,6 +87,9 @@ public class PartnerProductService {
     /** 옵션 한도(product.api#80). 대형몰 등록 화면의 일반적 한도 수준 — 조합 폭발로 SKU 수천 개가 생기는 것을 막는다. */
     static final int MAX_OPTION_AXES = 3;
     static final int MAX_COMBINATIONS = 100;
+
+    /** 목록 조건에서 "제출 이력 없음"을 가리키는 값(partner.front#53). */
+    static final String NO_SUBMISSION = "NONE";
 
     /** 검수가 진행 중이라 상품을 고치거나 다시 제출하면 안 되는 상태. */
     private static final Set<SubmissionStatus> IN_PROGRESS =
@@ -119,7 +130,68 @@ public class PartnerProductService {
     }
 
     public List<PartnerProductSummary> list(Long sellerId) {
-        List<ProductSummaryResponse> summaries = productService.listSellerProducts(sellerId);
+        return withStatuses(productService.listSellerProducts(sellerId));
+    }
+
+    /**
+     * 내 상품의 한 쪽(partner.front#53). 조건은 전부 쿼리에 넣는다 - 조회 후 걸러내면 쪽이 덜 차고 전체 개수가 틀린다.
+     *
+     * @param submissionStatuses 최근 검수 상태 이름들. {@value #NO_SUBMISSION} 은 제출 이력 없음. 비어 있으면 조건 없음.
+     */
+    public Page<PartnerProductSummary> listPage(Long sellerId, String q, ProductStatus status,
+            List<String> submissionStatuses, int page, int size) {
+        Page<ProductSummaryResponse> found = productService.listSellerProductsPage(
+                sellerId, q, status, latestSubmissionIn(submissionStatuses), page, size);
+        return new PageImpl<>(withStatuses(found.getContent()), found.getPageable(), found.getTotalElements());
+    }
+
+    /** 상태별 내 상품 수(partner.front#53). */
+    public List<PartnerProductCount> countByStatus(Long sellerId) {
+        return submissionRepository.countBySellerGroupedByStatus(sellerId).stream()
+                .map(c -> new PartnerProductCount(
+                        c.getStatus().name(),
+                        c.getSubmissionStatus() != null ? c.getSubmissionStatus().name() : null,
+                        c.getCount()))
+                .toList();
+    }
+
+    /** 상품의 가장 최근 제출(id 최대)이 주어진 상태 중 하나인가. 모르는 상태 이름은 400. */
+    private static Specification<Product> latestSubmissionIn(List<String> names) {
+        if (names == null || names.isEmpty()) {
+            return Specification.unrestricted();
+        }
+        boolean includeNone = names.contains(NO_SUBMISSION);
+        Set<SubmissionStatus> statuses = EnumSet.noneOf(SubmissionStatus.class);
+        for (String name : names) {
+            if (!NO_SUBMISSION.equals(name)) {
+                statuses.add(parseSubmissionStatus(name));
+            }
+        }
+        return (root, query, cb) -> {
+            Subquery<Long> latestId = query.subquery(Long.class);
+            Root<ProductSubmission> any = latestId.from(ProductSubmission.class);
+            latestId.select(cb.max(any.get("id"))).where(cb.equal(any.get("product"), root));
+
+            Subquery<Long> matching = query.subquery(Long.class);
+            Root<ProductSubmission> latest = matching.from(ProductSubmission.class);
+            matching.select(latest.get("id"))
+                    .where(cb.equal(latest.get("id"), latestId), latest.get("status").in(statuses));
+
+            Predicate inStatuses = statuses.isEmpty() ? cb.disjunction() : cb.exists(matching);
+            return includeNone ? cb.or(inStatuses, cb.isNull(latestId)) : inStatuses;
+        };
+    }
+
+    private static SubmissionStatus parseSubmissionStatus(String name) {
+        try {
+            return SubmissionStatus.valueOf(name);
+        } catch (IllegalArgumentException e) {
+            throw new InvalidPartnerRequestException("알 수 없는 검수 상태입니다: " + name);
+        }
+    }
+
+    /** 상품 요약에 상품 상태와 최근 검수 상태를 붙인다. 입력 순서를 유지한다. */
+    private List<PartnerProductSummary> withStatuses(List<ProductSummaryResponse> summaries) {
         Map<Long, Product> byId = productRepository.findAllById(
                         summaries.stream().map(ProductSummaryResponse::id).toList()).stream()
                 .collect(Collectors.toMap(Product::getId, Function.identity()));

@@ -52,6 +52,10 @@ public class PartnerDtos {
             LocalDateTime submissionUpdatedAt) {
     }
 
+    /** 상태별 내 상품 수(partner.front#53). {@code submissionStatus} 는 제출 이력이 없으면 null. */
+    public record PartnerProductCount(String status, String submissionStatus, long count) {
+    }
+
     /** 옵션 축 하나. 예: name="색상", values=["블랙","화이트"] (product.api#80). */
     public record PartnerOptionAxis(
             @NotBlank @Size(max = 50) String name,
