@@ -53,8 +53,8 @@ public class Product {
     private LocalDateTime updatedAt;
 
     // 노출 속성(product.api#28) - 할인율은 저장하지 않고 listPrice와 판매가로 매번 파생한다.
-    // ratingAvg/reviewCount는 리뷰 기능이 없는 동안 관리자가 직접 입력하는 비정규화 컬럼이다 -
-    // 리뷰 기능이 생기면 실제 집계값으로 교체될 자리다.
+    // ratingAvg/reviewCount는 ReviewStore.recalculateProductStats()만 갱신하는 서버 소유
+    // VISIBLE 리뷰 집계값이다(product.api#176, #177). 리뷰가 없으면 ratingAvg는 NULL, reviewCount는 0.
     @Column(name = "list_price", precision = 12, scale = 2)
     private BigDecimal listPrice;
 
