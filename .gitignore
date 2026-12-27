@@ -155,3 +155,5 @@ gradle-app.setting
 # 디버깅 잔해 — 루트에 남기지 말 것 (*.log는 위 Java 섹션에서 이미 무시되지만 .txt는 아니다)
 /ci_log.txt
 /test_output.log
+/eval/product-qa/models/
+/eval/product-qa/__pycache__/
