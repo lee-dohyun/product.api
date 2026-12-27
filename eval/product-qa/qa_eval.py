@@ -291,7 +291,7 @@ class Server:
         return subprocess.run(["podman", *args], capture_output=True, text=True)
 
     def memory_peak(self):
-        """cgroup 최대치. mmap 으로 읽은 모델 파일의 페이지 캐시도 들어 있다."""
+        """cgroup 최대치. 모델 파일은 해시 확인 때 호스트 캐시에 올라가 여기에 안 잡힐 수 있다."""
         out = self._podman("exec", self.name, "cat", "/sys/fs/cgroup/memory.peak").stdout.strip()
         return int(out) if out.isdigit() else None
 
@@ -474,7 +474,7 @@ def render_report():
     o = ["# 상품 Q&A 로컬 모델 평가 결과", "", f"- CPU: {embeds[0]['cpu']}",
          f"- 질문 확정 커밋: `{embeds[0]['questions_commit'][:12]}`",
          f"- 측정 시간 합계: {used_minutes():.0f}분", "", "## 검색 (상위 5건)", "",
-         "| 방식 | 정답 포함률 | 재현율 | MRR | 질문 임베딩 p95 | 최대 메모리(GiB) | 기준 통과 |", "|---|---|---|---|---|---|---|"]
+         "| 방식 | 정답 포함률 | 재현율 | MRR | 질문 임베딩 p95 | 메모리(GiB, 모델 파일 별도) | 기준 통과 |", "|---|---|---|---|---|---|---|"]
     for name, label in (("like", "현재 운영 검색(단어 모두 포함)"), ("trgm", "pg_trgm 유사도 순")):
         s = k[name]
         o.append(f"| {label} | {pct(s['hit'])} | {pct(s['recall'])} | {s['mrr']:.2f} | - | - | 비교 기준 |")
@@ -487,7 +487,7 @@ def render_report():
     o += [f"| {r['model']} | {r['cutoff']['threshold']:.3f} | {pct(r['cutoff']['fitted'])} | {pct(r['cutoff']['held_out'])} |" for r in embeds]
     o += ["", "수치는 find 통과율과 none 거절율의 평균이다. 판단에는 오른쪽 값을 쓴다."]
     if answers:
-        o += ["", "## 답변", "", "| 모델 | p50 | p95 | 토큰/초 | 최대 메모리(GiB) | 실패 | 잘림 | 자동 의심 | 지어냄(사람) | 도움됨(사람) | 기준 통과 |",
+        o += ["", "## 답변", "", "| 모델 | p50 | p95 | 토큰/초 | 메모리(GiB, 모델 파일 별도) | 실패 | 잘림 | 자동 의심 | 지어냄(사람) | 도움됨(사람) | 기준 통과 |",
               "|---|---|---|---|---|---|---|---|---|---|---|"]
         for r in answers:
             n, rev = len(r["rows"]), read_review(r["model"], len(r["rows"]))
