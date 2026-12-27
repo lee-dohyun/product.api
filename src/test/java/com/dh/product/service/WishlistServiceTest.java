@@ -57,6 +57,9 @@ class WishlistServiceTest {
     @Mock
     private OfferService offerService;
 
+    @Mock
+    private GuestWishlistStore guestStore;
+
     @InjectMocks
     private WishlistService wishlistService;
 

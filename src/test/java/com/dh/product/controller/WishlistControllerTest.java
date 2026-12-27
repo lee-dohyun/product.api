@@ -38,6 +38,12 @@ class WishlistControllerTest {
 
     @MockitoBean
     private WishlistService wishlistService;
+
+    @MockitoBean
+    private com.dh.product.service.GuestWishlistStore guestStore;
+
+    @MockitoBean
+    private com.dh.product.service.GuestWishlistMerger merger;
     
     @MockitoBean
     private com.dh.product.config.AdminJwtVerifier adminJwtVerifier;

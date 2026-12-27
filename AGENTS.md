@@ -143,6 +143,9 @@ Issue를 조회해 겹치는 작업이 이미 `In Progress`인지 확인하고, 
   빠지기 쉬우니 유의.
 - `WishlistService.addWishlist`의 중복 검사는 read-then-write라 동시 요청에 새는데, V6의
   `uq_wishlist_user_product` 유니크 제약이 뒤엣것을 막는다. 제약을 지우면 방어가 사라진다.
+- 비회원 찜은 Postgres 가 아니라 **Redis**(`wishlist:guest:{uuid}` ZSET, 쿠키 `WISHLIST_ID`, 30일·100개)에 있다(gateway#479).
+  로그인 요청에 이 쿠키가 있으면 `GuestWishlistMerger`가 **DB 커밋 뒤에** Redis 를 지운다 — 순서를 바꾸면 롤백 때 찜이
+  사라진다. `LOGIN_SESSION` 쿠키가 있는데 `X-User-Id`가 없으면 토큰 만료이므로 비회원이 아니라 401 이다.
 
 ## 신뢰 경계
 

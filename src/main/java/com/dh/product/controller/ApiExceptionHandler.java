@@ -10,6 +10,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 
+import com.dh.product.service.GuestWishlistLimitException;
 import com.dh.product.service.InvalidProductPolicyException;
 import com.dh.product.service.PurchaseRuleViolationException;
 import com.dh.product.service.partner.InvalidPartnerRequestException;
@@ -47,6 +48,14 @@ public class ApiExceptionHandler {
     public ResponseEntity<String> handlePurchaseRule(PurchaseRuleViolationException e) {
         return ResponseEntity.status(HttpStatus.CONFLICT)
                 .body(messageSource.getMessage(e.getMessageKey(), e.getMessageArgs(), LocaleContextHolder.getLocale()));
+    }
+
+    /** 비회원 찜 상한(gateway#479). 409 는 화면이 "이미 찜함"으로 읽으므로 쓰지 않는다. */
+    @ExceptionHandler(GuestWishlistLimitException.class)
+    public ResponseEntity<String> handleGuestWishlistLimit(GuestWishlistLimitException e) {
+        return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT)
+                .body(messageSource.getMessage("wishlist.guestLimit", new Object[] {e.getLimit()},
+                        LocaleContextHolder.getLocale()));
     }
 
     @ExceptionHandler(NoSuchElementException.class)
