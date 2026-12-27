@@ -905,6 +905,48 @@
     "/api/partner/products" : {
       "get" : {
         "operationId" : "Partner_list",
+        "parameters" : [ {
+          "in" : "query",
+          "name" : "q",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "query",
+          "name" : "status",
+          "required" : false,
+          "schema" : {
+            "type" : "string",
+            "enum" : [ "DRAFT", "LIVE", "PAUSED", "ARCHIVED" ]
+          }
+        }, {
+          "in" : "query",
+          "name" : "submissionStatus",
+          "required" : false,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          }
+        }, {
+          "in" : "query",
+          "name" : "page",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        }, {
+          "in" : "query",
+          "name" : "size",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        } ],
         "responses" : {
           "200" : {
             "content" : {
@@ -940,6 +982,27 @@
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/ProductResponse"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "tags" : [ "partner-controller" ]
+      }
+    },
+    "/api/partner/products/counts" : {
+      "get" : {
+        "operationId" : "Partner_counts",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "type" : "array",
+                  "items" : {
+                    "$ref" : "#/components/schemas/PartnerProductCount"
+                  }
                 }
               }
             },
@@ -3493,7 +3556,21 @@
         "parameters" : [ {
           "in" : "header",
           "name" : "X-User-Id",
-          "required" : true,
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "cookie",
+          "name" : "WISHLIST_ID",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "cookie",
+          "name" : "LOGIN_SESSION",
+          "required" : false,
           "schema" : {
             "type" : "string"
           }
@@ -3535,7 +3612,21 @@
         "parameters" : [ {
           "in" : "header",
           "name" : "X-User-Id",
-          "required" : true,
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "cookie",
+          "name" : "WISHLIST_ID",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "cookie",
+          "name" : "LOGIN_SESSION",
+          "required" : false,
           "schema" : {
             "type" : "string"
           }
@@ -3570,7 +3661,21 @@
         "parameters" : [ {
           "in" : "header",
           "name" : "X-User-Id",
-          "required" : true,
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "cookie",
+          "name" : "WISHLIST_ID",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "cookie",
+          "name" : "LOGIN_SESSION",
+          "required" : false,
           "schema" : {
             "type" : "string"
           }
@@ -3600,7 +3705,21 @@
         "parameters" : [ {
           "in" : "header",
           "name" : "X-User-Id",
-          "required" : true,
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "cookie",
+          "name" : "WISHLIST_ID",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "in" : "cookie",
+          "name" : "LOGIN_SESSION",
+          "required" : false,
           "schema" : {
             "type" : "string"
           }
@@ -4417,6 +4536,21 @@
           }
         },
         "required" : [ "options", "price", "stockQuantity" ]
+      },
+      "PartnerProductCount" : {
+        "type" : "object",
+        "properties" : {
+          "count" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "submissionStatus" : {
+            "type" : "string"
+          }
+        }
       },
       "PartnerProductRequest" : {
         "type" : "object",
