@@ -42,8 +42,8 @@ public class ProductDtos {
     //
     // listPrice 이하 6개는 product.api#28(노출 속성) 추가분. 할인율은 저장하지 않고
     // listPrice와 price(판매가)로 매번 파생한다 - 둘을 따로 저장하면 갈라질 수 있다.
-    // ratingAvg/reviewCount는 리뷰 기능이 없는 동안의 비정규화 컬럼이다(관리자가 직접 입력) -
-    // 리뷰 기능이 생기면 실제 집계값으로 교체될 자리다.
+    // ratingAvg/reviewCount는 ReviewStore.recalculateProductStats()만 갱신하는 서버 소유
+    // VISIBLE 리뷰 집계값이다(product.api#176, #177). 요청 본문으로 보내도 서버가 무시한다.
     public record ProductResponse(
             Long id,
             CategoryResponse category,
